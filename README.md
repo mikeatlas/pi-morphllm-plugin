@@ -231,11 +231,15 @@ When `statsDashboard.enabled` is turned on, Pi Morph auto-runs a local web dashb
 
 - Access uses a stable query-string token such as `http://127.0.0.1:47631/?token=...`
 - When `statsDashboard.token` is empty, the plugin generates one once and saves it back into your active config file
+- `/morph_stats` can auto-open the dashboard in your browser when `statsDashboard.autoOpen` is `true` (default)
 - Storage uses JSONL so each Morph activity appends a lightweight event record
 - Events older than `statsDashboard.retentionDays` are automatically deleted
 - `morph_fastapply` dry runs are intentionally not recorded
 - File activity is grouped by project / repo / folder, then listed per edited file
 - Multiple-key usage is summarized with safe identifiers based on the last 10 characters of each key
+- The dashboard includes client-side search, filters, sorting, and pagination for project cards and recent events
+- Filtering is available by project, tool, status, and key suffix, alongside free-text search across the rendered activity data
+- The control surface uses a denser command-bar layout with stronger active-state styling so active filters and sorts are visible at a glance
 
 For SSH usage with the default localhost bind:
 
@@ -243,7 +247,7 @@ For SSH usage with the default localhost bind:
 ssh -L 47631:127.0.0.1:47631 user@host
 ```
 
-Then open the URL shown by `/morph_stats` in your local browser.
+Then run `/morph_stats`. With the default `statsDashboard.autoOpen: true`, the plugin will try to open the dashboard automatically; otherwise open the shown URL manually in your local browser.
 
 ## Tools
 

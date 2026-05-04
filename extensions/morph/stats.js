@@ -86,6 +86,7 @@ function ensureStatsConfig(raw = {}) {
 			typeof raw.token === "string" && raw.token.trim().length > 0
 				? raw.token.trim()
 				: "",
+		autoOpen: raw.autoOpen !== false,
 		storagePath: normalizeStoragePath(raw.storagePath),
 		retentionDays:
 			Number.isFinite(Number(raw.retentionDays)) && Number(raw.retentionDays) > 0
@@ -347,8 +348,23 @@ function renderProjectCard(project) {
 				.join("")
 		: `<tr><td colspan="5" class="empty">No edited files recorded.</td></tr>`;
 
+	const searchBlob = [
+		project.project,
+		project.root,
+		...project.files.flatMap((file) => [file.file, file.folder, file.lastStatus]),
+	]
+		.filter(Boolean)
+		.join(" ")
+		.toLowerCase();
+	const statuses = [...new Set(project.files.map((file) => file.lastStatus).filter(Boolean))].join(" ");
+
 	return `
-	<section class="card project-card">
+	<section
+		class="card project-card"
+		data-project="${escapeHtml(project.project || "")}" 
+		data-search="${escapeHtml(searchBlob)}"
+		data-statuses="${escapeHtml(statuses)}"
+	>
 		<div class="card-head">
 			<div>
 				<p class="eyebrow">Project / Repo / Folder</p>
@@ -407,15 +423,35 @@ function renderRecentRows(summary) {
 	}
 	return summary.recentEvents
 		.map(
-			(event) => `
-			<tr>
+			(event) => {
+				const target = event.file || event.repository || "-";
+				const searchBlob = [
+					event.tool,
+					event.status,
+					event.project,
+					target,
+					event.apiKeyId,
+					event.searchTerm,
+				]
+					.filter(Boolean)
+					.join(" ")
+					.toLowerCase();
+				return `
+			<tr
+				data-tool="${escapeHtml(event.tool || "")}" 
+				data-status="${escapeHtml(event.status || "")}" 
+				data-project="${escapeHtml(event.project || "")}" 
+				data-key="${escapeHtml(event.apiKeyId || "")}" 
+				data-search="${escapeHtml(searchBlob)}"
+			>
 				<td>${escapeHtml(formatDateTime(event.ts))}</td>
 				<td><code>${escapeHtml(event.tool)}</code></td>
 				<td>${escapeHtml(event.status)}</td>
 				<td>${escapeHtml(event.project)}</td>
-				<td><code>${escapeHtml(event.file || event.repository || "-")}</code></td>
+				<td><code>${escapeHtml(target)}</code></td>
 				<td><code>${escapeHtml(event.apiKeyId || "-")}</code></td>
-			</tr>`,
+			</tr>`;
+			},
 		)
 		.join("");
 }
@@ -424,12 +460,32 @@ export function renderStatsDashboard(summary, options) {
 	const projectCards = summary.projects.length
 		? summary.projects.map(renderProjectCard).join("\n")
 		: `<section class="card"><p class="muted">No Morph stats recorded yet.</p></section>`;
+	const projectOptions = summary.projects
+		.map((project) => project.project)
+		.filter(Boolean)
+		.filter((value, index, list) => list.indexOf(value) === index)
+		.sort((a, b) => a.localeCompare(b))
+		.map((project) => `<option value="${escapeHtml(project)}">${escapeHtml(project)}</option>`)
+		.join("");
+	const toolOptions = summary.recentEvents
+		.map((event) => event.tool)
+		.filter(Boolean)
+		.filter((value, index, list) => list.indexOf(value) === index)
+		.sort((a, b) => a.localeCompare(b))
+		.map((tool) => `<option value="${escapeHtml(tool)}">${escapeHtml(tool)}</option>`)
+		.join("");
+	const keyOptions = summary.apiKeys
+		.map((item) => item.apiKeyId)
+		.filter(Boolean)
+		.map((key) => `<option value="${escapeHtml(key)}">${escapeHtml(key)}</option>`)
+		.join("");
 	return `<!doctype html>
 <html lang="en">
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Morph Stats Dashboard</title>
+	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0d10'/%3E%3Crect x='14' y='14' width='22' height='22' fill='none' stroke='%23c8d4e3' stroke-width='3'/%3E%3Crect x='28' y='28' width='22' height='22' fill='none' stroke='%23f4f5f7' stroke-width='3'/%3E%3C/svg%3E" />
 	<style>
 		@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,ital,wght@9..144,0,400;9..144,1,400&family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap');
 		:root {
@@ -450,14 +506,14 @@ export function renderStatsDashboard(summary, options) {
 			mask-image: radial-gradient(ellipse 80% 70% at 50% 40%, black 40%, transparent 100%);
 		}
 		nav { position:sticky; top:0; z-index:10; backdrop-filter: blur(10px); background:rgba(11,13,16,0.86); border-bottom:1px solid var(--hairline); }
-		nav .wrap { display:flex; align-items:center; justify-content:space-between; min-height:64px; }
+		nav .wrap { display:flex; align-items:center; justify-content:space-between; min-height:64px; gap:16px; }
 		.brand { display:flex; gap:12px; align-items:center; font-family:'Geist Mono',monospace; letter-spacing:.14em; text-transform:uppercase; font-size:12px; }
 		.mark { position:relative; width:18px; height:18px; }
 		.mark::before, .mark::after { content:''; position:absolute; border:1px solid var(--hairline-2); width:12px; height:12px; }
 		.mark::before { top:0; left:0; }
 		.mark::after { right:0; bottom:0; }
-		section { padding:32px 0; }
-		.hero { padding:44px 0 24px; }
+		section { padding:22px 0; }
+		.hero { padding:30px 0 18px; }
 		.hero-grid, .top-grid { display:grid; grid-template-columns:1.2fr .8fr; gap:20px; position:relative; }
 		@media (max-width: 900px) { .hero-grid, .top-grid { grid-template-columns:1fr; } }
 		h1, h2, h3 { font-family:'Fraunces',serif; font-weight:400; margin:0; text-wrap:balance; }
@@ -465,10 +521,10 @@ export function renderStatsDashboard(summary, options) {
 		h2 { font-size:clamp(1.9rem, 3.2vw, 2.7rem); line-height:1.08; }
 		h1 em, h2 em { color:var(--accent); font-style:italic; }
 		p { color:var(--fg-soft); line-height:1.6; }
-		.eyebrow, .muted, code, th { font-family:'Geist Mono',monospace; font-size:12px; letter-spacing:.16em; text-transform:uppercase; }
+		.eyebrow, .muted, code, th, label, select, input, button { font-family:'Geist Mono',monospace; font-size:12px; letter-spacing:.16em; text-transform:uppercase; }
 		.eyebrow { color:var(--accent-2); margin-bottom:10px; }
 		.muted { color:var(--fg-muted); text-transform:none; letter-spacing:normal; }
-		.card { background:var(--surface); border:1px solid var(--hairline); border-radius:18px; padding:20px; position:relative; overflow:hidden; }
+		.card { background:var(--surface); border:1px solid var(--hairline); border-radius:18px; padding:16px; position:relative; overflow:hidden; }
 		.status-card .row, .mini-stat { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-top:1px solid var(--hairline); }
 		.status-card .row:first-child { border-top:0; }
 		.grid-4 { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:16px; }
@@ -478,7 +534,7 @@ export function renderStatsDashboard(summary, options) {
 		.segctl { background:var(--surface); border:1px solid var(--hairline-2); border-radius:8px; padding:3px; display:inline-flex; gap:6px; }
 		.seg { height:28px; padding:0 14px; border-radius:6px; color:var(--fg-soft); display:flex; align-items:center; }
 		.seg.on { background:var(--bg); color:var(--fg); }
-		.card-head { display:flex; justify-content:space-between; gap:20px; align-items:flex-start; margin-bottom:16px; }
+		.card-head { display:flex; justify-content:space-between; gap:16px; align-items:flex-start; margin-bottom:12px; }
 		@media (max-width: 900px) { .card-head { flex-direction:column; } }
 		.stat-group { display:grid; grid-template-columns:repeat(2, minmax(120px, 1fr)); gap:12px; width:min(100%, 420px); }
 		.table-wrap { overflow:auto; border:1px solid var(--hairline); border-radius:14px; background:var(--bg-2); }
@@ -488,7 +544,64 @@ export function renderStatsDashboard(summary, options) {
 		td { color:var(--fg-soft); }
 		td code, .muted code { text-transform:none; letter-spacing:normal; font-size:12px; color:var(--fg); }
 		.empty { color:var(--fg-muted); }
-		.stack { display:grid; gap:16px; }
+		.stack { display:grid; gap:12px; }
+		.control-matrix { display:grid; grid-template-columns:1.15fr .85fr; gap:12px; }
+		@media (max-width: 980px) { .control-matrix { grid-template-columns:1fr; } }
+		.command-bar {
+			display:flex; align-items:center; gap:12px; min-height:54px; padding:8px 12px;
+			background:var(--bg-2); border:1px solid var(--hairline-2); border-radius:16px;
+		}
+		.command-icon {
+			width:34px; height:34px; border-radius:10px; display:grid; place-items:center;
+			background:linear-gradient(180deg, rgba(200,212,227,0.1), rgba(200,212,227,0.03));
+			border:1px solid var(--hairline-2); color:var(--accent); font-size:14px;
+		}
+		.command-bar input {
+			flex:1; min-width:0; background:transparent; border:0; outline:none; color:var(--fg);
+			font-family:'Geist',sans-serif; font-size:15px; letter-spacing:-0.01em;
+		}
+		.command-hint { white-space:nowrap; color:var(--fg-muted); font-size:12px; }
+		@media (max-width: 640px) { .command-hint { display:none; } }
+		.control-card { display:grid; gap:12px; padding:14px; background:var(--surface); border:1px solid var(--hairline); border-radius:18px; }
+		.control-card-head { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; }
+		.control-card-head p { margin:0; max-width:44ch; }
+		.filters { display:grid; gap:10px; grid-template-columns:repeat(2, minmax(0, 1fr)); }
+		@media (max-width: 640px) { .filters { grid-template-columns:1fr; } }
+		.control { display:grid; gap:8px; min-width:0; }
+		.control label { color:var(--fg-muted); transition: color 180ms ease; }
+		.control input, .control select {
+			width:100%; height:40px; background:var(--bg-2); color:var(--fg); border:1px solid var(--hairline-2);
+			border-radius:12px; padding:0 12px; text-transform:none; letter-spacing:.03em; font-size:13px;
+			transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease;
+		}
+		.control.active label { color:var(--accent); }
+		.control.active input, .control.active select {
+			background:linear-gradient(180deg, rgba(200,212,227,0.08), rgba(200,212,227,0.02));
+			border-color:rgba(200,212,227,0.4);
+			box-shadow:0 0 0 1px rgba(200,212,227,0.12) inset;
+		}
+		.toolbar { display:flex; justify-content:space-between; gap:16px; align-items:flex-end; flex-wrap:wrap; }
+		.results-meta { color:var(--fg-muted); font-size:13px; }
+		.active-summary {
+			display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:12px;
+		}
+		@media (max-width: 900px) { .active-summary { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+		@media (max-width: 520px) { .active-summary { grid-template-columns:1fr; } }
+		.summary-pill {
+			padding:10px 12px; border-radius:14px; background:var(--bg-2); border:1px solid var(--hairline);
+		}
+		.summary-pill span { display:block; color:var(--fg-muted); font-size:11px; letter-spacing:.14em; text-transform:uppercase; }
+		.summary-pill strong { display:block; margin-top:8px; color:var(--fg); font-size:14px; font-weight:500; }
+		.section-shell { display:grid; gap:16px; }
+		.pagination-bar { display:flex; justify-content:space-between; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px; }
+		.pagination-group { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+		.pagination-label { color:var(--fg-muted); font-size:12px; }
+		.pagination-button {
+			height:40px; background:var(--bg-2); color:var(--fg); border:1px solid var(--hairline-2); border-radius:10px; padding:0 12px; cursor:pointer;
+			transition: border-color 180ms ease, background 180ms ease, color 180ms ease;
+		}
+		.pagination-button[disabled] { opacity:.45; cursor:not-allowed; }
+		.hidden { display:none !important; }
 		.footer-note { color:var(--fg-muted); font-size:14px; }
 	</style>
 </head>
@@ -525,6 +638,99 @@ export function renderStatsDashboard(summary, options) {
 	</section>
 	<section>
 		<div class="wrap stack">
+			<section class="card section-shell">
+				<div class="toolbar">
+					<div>
+						<p class="eyebrow">Explore activity</p>
+						<h2>Operate the <em>dashboard</em> like a query surface.</h2>
+						<p>Search first, then tighten the view with scoped filters and sorting. The layout is optimized for scanning large activity logs without losing the editorial rhythm.</p>
+					</div>
+					<p class="results-meta" id="filter-meta">Showing all projects and recent events.</p>
+				</div>
+				<div class="command-bar">
+					<div class="command-icon">/</div>
+					<input id="stats-search" type="search" placeholder="Search project, file, repo, key suffix, or tool" />
+					<div class="command-hint">type to refine live</div>
+				</div>
+				<div class="control-matrix">
+					<section class="control-card">
+						<div class="control-card-head">
+							<div>
+								<p class="eyebrow">Filter scope</p>
+								<h3>Limit the active <em>slice</em>.</h3>
+							</div>
+							<p class="muted">Narrow by project, tool, status, or key suffix before paging through results.</p>
+						</div>
+						<div class="filters">
+							<div class="control">
+								<label for="stats-project-filter">Project</label>
+								<select id="stats-project-filter">
+									<option value="">All projects</option>
+									${projectOptions}
+								</select>
+							</div>
+							<div class="control">
+								<label for="stats-tool-filter">Tool</label>
+								<select id="stats-tool-filter">
+									<option value="">All tools</option>
+									${toolOptions}
+								</select>
+							</div>
+							<div class="control">
+								<label for="stats-status-filter">Status</label>
+								<select id="stats-status-filter">
+									<option value="">All statuses</option>
+									<option value="ok">ok</option>
+									<option value="error">error</option>
+								</select>
+							</div>
+							<div class="control">
+								<label for="stats-key-filter">Key suffix</label>
+								<select id="stats-key-filter">
+									<option value="">All keys</option>
+									${keyOptions}
+								</select>
+							</div>
+						</div>
+					</section>
+					<section class="control-card">
+						<div class="control-card-head">
+							<div>
+								<p class="eyebrow">View controls</p>
+								<h3>Shape the reading <em>order</em>.</h3>
+							</div>
+							<p class="muted">Adjust sort order independently for grouped projects and the recent event stream.</p>
+						</div>
+						<div class="filters">
+							<div class="control">
+								<label for="projects-sort">Project sort</label>
+								<select id="projects-sort">
+									<option value="last-activity-desc">Last activity</option>
+									<option value="calls-desc">Most calls</option>
+									<option value="files-desc">Most files</option>
+									<option value="name-asc">Name A-Z</option>
+								</select>
+							</div>
+							<div class="control">
+								<label for="recent-sort">Recent sort</label>
+								<select id="recent-sort">
+									<option value="time-desc">Newest first</option>
+									<option value="time-asc">Oldest first</option>
+									<option value="tool-asc">Tool A-Z</option>
+									<option value="project-asc">Project A-Z</option>
+									<option value="status-asc">Status A-Z</option>
+								</select>
+							</div>
+						</div>
+					</section>
+				</div>
+				<div class="active-summary">
+					<div class="summary-pill"><span>Scope</span><strong id="summary-scope">All activity</strong></div>
+					<div class="summary-pill"><span>Projects</span><strong id="summary-projects">0 matched</strong></div>
+					<div class="summary-pill"><span>Events</span><strong id="summary-events">0 matched</strong></div>
+					<div class="summary-pill"><span>Mode</span><strong id="summary-mode">Live filtering</strong></div>
+				</div>
+			</section>
 			<section class="card">
 				<div class="card-head">
 					<div>
@@ -544,11 +750,45 @@ export function renderStatsDashboard(summary, options) {
 				<div class="table-wrap">
 					<table>
 						<thead><tr><th>Time</th><th>Tool</th><th>Status</th><th>Project</th><th>Path / Repo</th><th>Key suffix</th></tr></thead>
-						<tbody>${renderRecentRows(summary)}</tbody>
+						<tbody id="recent-events-body">${renderRecentRows(summary)}</tbody>
 					</table>
 				</div>
+				<div class="pagination-bar">
+					<div class="pagination-group">
+						<span class="pagination-label">Recent events per page</span>
+						<select id="recent-page-size">
+							<option value="5">5</option>
+							<option value="10" selected>10</option>
+							<option value="20">20</option>
+							<option value="50">50</option>
+						</select>
+					</div>
+					<div class="pagination-group">
+						<button class="pagination-button" id="recent-prev" type="button">Prev</button>
+						<span class="pagination-label" id="recent-page-info">Page 1 / 1</span>
+						<button class="pagination-button" id="recent-next" type="button">Next</button>
+					</div>
+				</div>
 			</section>
-			${projectCards}
+			<div id="projects-list">${projectCards}</div>
+			<section class="card">
+				<div class="pagination-bar">
+					<div class="pagination-group">
+						<span class="pagination-label">Project cards per page</span>
+						<select id="projects-page-size">
+							<option value="3">3</option>
+							<option value="5" selected>5</option>
+							<option value="10">10</option>
+							<option value="20">20</option>
+						</select>
+					</div>
+					<div class="pagination-group">
+						<button class="pagination-button" id="projects-prev" type="button">Prev</button>
+						<span class="pagination-label" id="projects-page-info">Page 1 / 1</span>
+						<button class="pagination-button" id="projects-next" type="button">Next</button>
+					</div>
+				</div>
+			</section>
 		</div>
 	</section>
 	<section class="cta">
@@ -557,6 +797,222 @@ export function renderStatsDashboard(summary, options) {
 			<p class="footer-note">Access token is provided through the dashboard URL query string. Data older than ${escapeHtml(String(options.retentionDays))} days is automatically removed.</p>
 		</div>
 	</section>
+	<script>
+		(() => {
+			const searchInput = document.getElementById("stats-search");
+			const projectFilter = document.getElementById("stats-project-filter");
+			const toolFilter = document.getElementById("stats-tool-filter");
+			const statusFilter = document.getElementById("stats-status-filter");
+			const keyFilter = document.getElementById("stats-key-filter");
+			const filterMeta = document.getElementById("filter-meta");
+			const summaryScope = document.getElementById("summary-scope");
+			const summaryProjects = document.getElementById("summary-projects");
+			const summaryEvents = document.getElementById("summary-events");
+			const summaryMode = document.getElementById("summary-mode");
+			const controlWrappers = Array.from(document.querySelectorAll(".control"));
+			const projectCards = Array.from(document.querySelectorAll(".project-card"));
+			const recentRows = Array.from(document.querySelectorAll("#recent-events-body tr[data-search]"));
+			const recentPageSize = document.getElementById("recent-page-size");
+			const recentPrev = document.getElementById("recent-prev");
+			const recentNext = document.getElementById("recent-next");
+			const recentPageInfo = document.getElementById("recent-page-info");
+			const recentSort = document.getElementById("recent-sort");
+			const projectsPageSize = document.getElementById("projects-page-size");
+			const projectsPrev = document.getElementById("projects-prev");
+			const projectsNext = document.getElementById("projects-next");
+			const projectsPageInfo = document.getElementById("projects-page-info");
+			const projectsSort = document.getElementById("projects-sort");
+
+			const state = {
+				recentPage: 1,
+				projectsPage: 1,
+			};
+
+			const normalize = (value) => String(value || "").trim().toLowerCase();
+
+			const paginate = (items, page, pageSize) => {
+				const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+				const safePage = Math.min(page, totalPages);
+				const start = (safePage - 1) * pageSize;
+				return {
+					page: safePage,
+					totalPages,
+					visibleSet: new Set(items.slice(start, start + pageSize)),
+				};
+			};
+
+			const compareText = (a, b) => String(a || "").localeCompare(String(b || ""));
+			const compareNumber = (a, b) => Number(a || 0) - Number(b || 0);
+			const compareTime = (a, b) => new Date(a || 0).getTime() - new Date(b || 0).getTime();
+
+			const sortProjects = (items) => {
+				const sorted = [...items];
+				switch (projectsSort.value) {
+					case "calls-desc":
+						sorted.sort((a, b) => compareNumber(b.querySelector(".mini-stat strong")?.textContent, a.querySelector(".mini-stat strong")?.textContent));
+						break;
+					case "files-desc":
+						sorted.sort((a, b) => {
+							const aValue = a.querySelectorAll(".mini-stat strong")[1]?.textContent;
+							const bValue = b.querySelectorAll(".mini-stat strong")[1]?.textContent;
+							return compareNumber(bValue, aValue);
+						});
+						break;
+					case "name-asc":
+						sorted.sort((a, b) => compareText(a.dataset.project, b.dataset.project));
+						break;
+					case "last-activity-desc":
+					default:
+						sorted.sort((a, b) => {
+							const aText = a.querySelectorAll(".mini-stat strong")[3]?.textContent || "";
+							const bText = b.querySelectorAll(".mini-stat strong")[3]?.textContent || "";
+							return compareText(aText, bText);
+						});
+						break;
+				}
+				return sorted;
+			};
+
+			const sortRecentRows = (items) => {
+				const sorted = [...items];
+				switch (recentSort.value) {
+					case "time-asc":
+						sorted.sort((a, b) => compareTime(a.children[0]?.textContent, b.children[0]?.textContent));
+						break;
+					case "tool-asc":
+						sorted.sort((a, b) => compareText(a.dataset.tool, b.dataset.tool));
+						break;
+					case "project-asc":
+						sorted.sort((a, b) => compareText(a.dataset.project, b.dataset.project));
+						break;
+					case "status-asc":
+						sorted.sort((a, b) => compareText(a.dataset.status, b.dataset.status));
+						break;
+					case "time-desc":
+					default:
+						sorted.sort((a, b) => compareTime(b.children[0]?.textContent, a.children[0]?.textContent));
+						break;
+				}
+				return sorted;
+			};
+
+			const applyControlStates = () => {
+				for (const wrapper of controlWrappers) {
+					const field = wrapper.querySelector("input, select");
+					if (!field) continue;
+					const isSearch = field === searchInput;
+					const active = isSearch
+						? normalize(field.value).length > 0
+						: field.selectedIndex > 0;
+					wrapper.classList.toggle("active", active);
+				}
+			};
+
+			const applyFilters = () => {
+				const search = normalize(searchInput.value);
+				const project = projectFilter.value;
+				const tool = toolFilter.value;
+				const status = statusFilter.value;
+				const key = keyFilter.value;
+
+				applyControlStates();
+
+				const matchingProjects = projectCards.filter((card) => {
+					const matchesSearch = !search || (card.dataset.search || "").includes(search);
+					const matchesProject = !project || card.dataset.project === project;
+					const matchesStatus = !status || (card.dataset.statuses || "").split(/\s+/).includes(status);
+					return matchesSearch && matchesProject && matchesStatus;
+				});
+
+				const matchingRows = recentRows.filter((row) => {
+					const matchesSearch = !search || (row.dataset.search || "").includes(search);
+					const matchesProject = !project || row.dataset.project === project;
+					const matchesTool = !tool || row.dataset.tool === tool;
+					const matchesStatus = !status || row.dataset.status === status;
+					const matchesKey = !key || row.dataset.key === key;
+					return matchesSearch && matchesProject && matchesTool && matchesStatus && matchesKey;
+				});
+
+				const sortedRows = sortRecentRows(matchingRows);
+				const recentPaging = paginate(sortedRows, state.recentPage, Number(recentPageSize.value || 10));
+				state.recentPage = recentPaging.page;
+				for (const row of recentRows) {
+					const visible = recentPaging.visibleSet.has(row);
+					row.classList.toggle("hidden", !visible);
+				}
+				for (const row of sortedRows) {
+					row.parentNode.appendChild(row);
+				}
+				recentPageInfo.textContent = "Page " + recentPaging.page + " / " + recentPaging.totalPages;
+				recentPrev.disabled = recentPaging.page <= 1;
+				recentNext.disabled = recentPaging.page >= recentPaging.totalPages;
+
+				const sortedProjects = sortProjects(matchingProjects);
+				const projectPaging = paginate(sortedProjects, state.projectsPage, Number(projectsPageSize.value || 5));
+				state.projectsPage = projectPaging.page;
+				for (const card of projectCards) {
+					const visible = projectPaging.visibleSet.has(card);
+					card.classList.toggle("hidden", !visible);
+				}
+				const projectsList = document.getElementById("projects-list");
+				for (const card of sortedProjects) {
+					projectsList.appendChild(card);
+				}
+				projectsPageInfo.textContent = "Page " + projectPaging.page + " / " + projectPaging.totalPages;
+				projectsPrev.disabled = projectPaging.page <= 1;
+				projectsNext.disabled = projectPaging.page >= projectPaging.totalPages;
+
+				const scopeParts = [];
+				if (project) scopeParts.push("project " + project);
+				if (tool) scopeParts.push("tool " + tool);
+				if (status) scopeParts.push("status " + status);
+				if (key) scopeParts.push("key " + key);
+				if (search) scopeParts.push("query \"" + search + "\"");
+				const activeControlCount = [search, project, tool, status, key, recentSort.selectedIndex > 0 ? recentSort.value : "", projectsSort.selectedIndex > 0 ? projectsSort.value : ""].filter(Boolean).length;
+				const scopeText = scopeParts.length ? scopeParts.join(" / ") : "All activity";
+				const modePrefix = activeControlCount > 0 ? activeControlCount + " active control" + (activeControlCount === 1 ? "" : "s") : "Live filtering";
+				const recentMode = recentSort.options[recentSort.selectedIndex].text;
+				const projectMode = projectsSort.options[projectsSort.selectedIndex].text;
+				const modeText = activeControlCount > 0 ? modePrefix + " / " + recentMode + " / " + projectMode : recentMode + " / " + projectMode;
+				const nextModeText = modeText;
+				filterMeta.textContent = "Showing " + matchingProjects.length + " matching project card(s) and " + matchingRows.length + " matching recent event(s).";
+				summaryScope.textContent = scopeText;
+				summaryProjects.textContent = matchingProjects.length + " matched";
+				summaryEvents.textContent = matchingRows.length + " matched";
+				summaryMode.textContent = nextModeText;
+			};
+
+			const resetPagesAndApply = () => {
+				state.recentPage = 1;
+				state.projectsPage = 1;
+				applyFilters();
+			};
+
+			for (const element of [searchInput, projectFilter, toolFilter, statusFilter, keyFilter, recentPageSize, projectsPageSize, recentSort, projectsSort]) {
+				element.addEventListener("input", resetPagesAndApply);
+				element.addEventListener("change", resetPagesAndApply);
+			}
+
+			recentPrev.addEventListener("click", () => {
+				state.recentPage = Math.max(1, state.recentPage - 1);
+				applyFilters();
+			});
+			recentNext.addEventListener("click", () => {
+				state.recentPage += 1;
+				applyFilters();
+			});
+			projectsPrev.addEventListener("click", () => {
+				state.projectsPage = Math.max(1, state.projectsPage - 1);
+				applyFilters();
+			});
+			projectsNext.addEventListener("click", () => {
+				state.projectsPage += 1;
+				applyFilters();
+			});
+
+			applyFilters();
+		})();
+	</script>
 </body>
 </html>`;
 }
