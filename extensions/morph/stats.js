@@ -946,6 +946,8 @@ export function renderStatsDashboard(summary, options) {
 			const statusCard = document.getElementById("status-card");
 			const metricsGrid = document.getElementById("stats-metrics-grid");
 			const apiKeysPanel = document.getElementById("api-keys-panel");
+			const refreshUrl = new URL(window.location.href);
+			refreshUrl.pathname = "/snapshot";
 
 			const normalize = (value) => String(value || "").trim().toLowerCase();
 
@@ -1181,16 +1183,13 @@ export function renderStatsDashboard(summary, options) {
 				if (!canAutoRefresh() || state.refreshInFlight) return;
 				state.refreshInFlight = true;
 				try {
-					const response = await fetch(window.location.href, {
+					const response = await fetch(refreshUrl.toString(), {
 						cache: "no-store",
-						headers: { "X-Morph-Stats-Refresh": "1" },
+						headers: { "Accept": "application/json" },
 					});
 					if (!response.ok) return;
-					const html = await response.text();
-					const doc = new DOMParser().parseFromString(html, "text/html");
-					const nextSnapshot = doc.getElementById("stats-snapshot");
-					if (!nextSnapshot?.textContent) return;
-					const payload = JSON.parse(nextSnapshot.textContent);
+					const payload = await response.json();
+					if (!payload || typeof payload !== "object") return;
 					updateLiveData(payload);
 				} catch {
 					// Ignore transient refresh failures and keep the current view stable.
@@ -1245,6 +1244,11 @@ export async function createStatsDashboardServer(config) {
 		}
 		const events = await readStatsEvents(statsConfig.storagePath);
 		const summary = summarizeStats(events);
+		if (url.pathname === "/snapshot") {
+			res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+			res.end(JSON.stringify({ summary, options: statsConfig }));
+			return;
+		}
 		const html = renderStatsDashboard(summary, statsConfig);
 		res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 		res.end(html);
