@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
+import os from "node:os";
 import test from "node:test";
 import {
 	AuthStorage,
@@ -38,6 +38,10 @@ function createFakePi() {
 			handlers.set(event, handler);
 		},
 	};
+}
+
+function testPort() {
+	return 48000 + Math.floor(Math.random() * 1000);
 }
 
 test("before_agent_start does not duplicate Morph routing hints", async () => {
@@ -185,6 +189,80 @@ test("morph_fastapply tool exposes dry_run parameter", async () => {
 	assert.ok(tool.parameters.properties.dry_run);
 });
 
+test("morph_fastapply missing marker error gives actionable next steps", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	await mkdir(path.join(tempHome, ".pi", "agent"), { recursive: true });
+	await writeFile(
+		path.join(tempHome, ".pi", "agent", "morph.json"),
+		`${JSON.stringify({ apiKey: "test-key" }, null, 2)}\n`,
+		"utf8",
+	);
+	await writeFile(
+		path.join(tempCwd, "example.ts"),
+		Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n"),
+		"utf8",
+	);
+
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+
+		const tool = pi.tools.find((item) => item.name === "morph_fastapply");
+		assert.ok(tool);
+		const result = await tool.execute(
+			"tool-call-id",
+			{
+				target_filepath: "example.ts",
+				instructions: "I am making a small change.",
+				code_edit: "const x = 1;",
+			},
+			null,
+			null,
+			{ cwd: tempCwd, sessionManager: { getSessionName: () => "" } },
+		);
+
+		assert.equal(result.isError, true);
+		assert.match(result.content[0].text, /Next step: read the file/);
+		assert.match(result.content[0].text, /copy 1-3 exact anchor snippets/);
+		assert.match(result.content[0].text, /use native edit instead/);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("morph_fastapply readonly error gives actionable fallback", async () => {
+	const extension = await loadExtension();
+	const pi = createFakePi();
+	await extension(pi);
+
+	const tool = pi.tools.find((item) => item.name === "morph_fastapply");
+	assert.ok(tool);
+	const result = await tool.execute(
+		"tool-call-id",
+		{
+			target_filepath: "example.ts",
+			instructions: "I am making a small change.",
+			code_edit: "// ... existing code ...\nconst x = 1;",
+		},
+		null,
+		null,
+		{ cwd: process.cwd(), sessionManager: { getSessionName: () => "plan" } },
+	);
+
+	assert.equal(result.isError, true);
+	assert.match(result.content[0].text, /read the target file and use native edit/);
+});
+
 test("morph_status command is safe without UI", async () => {
 	const extension = await loadExtension();
 	const pi = createFakePi();
@@ -245,7 +323,7 @@ test("morph_status reports live API probe result", async () => {
 		});
 
 		assert.equal(notifications[0].message, "Running Morph API live test...");
-		assert.match(notifications[1].message, /Morph plugin version: 0\.1\.7/);
+		assert.match(notifications[1].message, /Morph plugin version: 0\.1\.8/);
 		assert.match(notifications[1].message, /Morph API live test: ok/);
 	} finally {
 		globalThis.fetch = originalFetch;
@@ -375,6 +453,125 @@ test("extension still registers Morph tools without API key", async () => {
 	assert.ok(pi.commands.has("morph_settings"));
 	assert.ok(pi.commands.has("morph_selftest"));
 	assert.ok(pi.commands.has("morph-compact"));
+	assert.equal(pi.commands.has("morph_stats"), false);
+});
+
+test("morph_stats command is registered only when stats dashboard is enabled", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	const port = testPort();
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, port } }, null, 2)}\n`,
+		"utf8",
+	);
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+		assert.ok(pi.commands.has("morph_stats"));
+		const raw = await readFile(path.join(tempCwd, "morph.config.json"), "utf8");
+		const json = JSON.parse(raw);
+		assert.match(json.statsDashboard.token, /^[a-f0-9]{36}$/);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("morph tool results are appended to JSONL stats and dry runs are skipped", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	const port = testPort();
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key-1234567890", statsDashboard: { enabled: true, storagePath: "./stats.jsonl", token: "stable-token", port } }, null, 2)}\n`,
+		"utf8",
+	);
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+		const handler = pi.handlers.get("tool_result");
+		assert.ok(handler);
+
+		await handler(
+			{
+				toolName: "morph_fastapply",
+				details: { path: "src/demo.ts", dryRun: true },
+				isError: false,
+				content: [{ type: "text", text: "preview" }],
+			},
+			{ cwd: tempCwd },
+		);
+		await handler(
+			{
+				toolName: "morph_fastapply",
+				details: { path: "src/demo.ts", linesAdded: 2, linesRemoved: 1 },
+				isError: false,
+				content: [{ type: "text", text: "applied" }],
+			},
+			{ cwd: tempCwd },
+		);
+
+		const raw = await readFile(path.join(tempCwd, "stats.jsonl"), "utf8");
+		const lines = raw.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+		assert.equal(lines.length, 1);
+		assert.equal(lines[0].file, "src/demo.ts");
+		assert.equal(lines[0].project, path.basename(tempCwd));
+		assert.equal(lines[0].apiKeyId, "...1234567890");
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("stats cleanup removes events older than retention window", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	const oldTs = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
+	await writeFile(
+		path.join(tempCwd, "stats.jsonl"),
+		`${JSON.stringify({ ts: oldTs, kind: "tool", tool: "morph_fastapply", status: "ok", project: "old", root: "/tmp/old", apiKeyId: "...abcdefghij" })}\n`,
+		"utf8",
+	);
+	const port = testPort();
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, storagePath: "./stats.jsonl", token: "stable-token", retentionDays: 30, port } }, null, 2)}\n`,
+		"utf8",
+	);
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+		const raw = await readFile(path.join(tempCwd, "stats.jsonl"), "utf8");
+		assert.equal(raw.trim(), "");
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
 });
 
 test("createAgentSession loads Morph tools and Morph prompt guidance", async () => {
@@ -412,6 +609,10 @@ test("createAgentSession loads Morph tools and Morph prompt guidance", async () 
 		assert.match(
 			session.systemPrompt,
 			/morph_fastapply: Fast apply for large or scattered edits using lazy existing-code markers\./,
+		);
+		assert.match(
+			session.systemPrompt,
+			/Read the target file before choosing between native edit and morph_fastapply\./,
 		);
 		assert.match(
 			session.systemPrompt,
@@ -711,6 +912,160 @@ test("morph_selftest reports skipped checks without API key", async () => {
 	assert.match(notifications[1].message, /WarpGrep local: skipped \(WarpGrep client unavailable\)/);
 	assert.match(notifications[1].message, /WarpGrep GitHub: skipped \(WarpGrep client unavailable\)/);
 	assert.match(notifications[1].message, /Compact: skipped \(Compact client unavailable\)/);
+});
+
+test("morph_stats command reports dashboard URL and summary", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	const port = testPort();
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "stable-token", storagePath: "./stats.jsonl", port } }, null, 2)}\n`,
+		"utf8",
+	);
+	await writeFile(
+		path.join(tempCwd, "stats.jsonl"),
+		`${JSON.stringify({ ts: new Date().toISOString(), kind: "tool", tool: "morph_fastapply", status: "ok", project: path.basename(tempCwd), root: tempCwd, file: "src/demo.ts", folder: "src", apiKeyId: "...1234567890" })}\n`,
+		"utf8",
+	);
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+		const command = pi.commands.get("morph_stats");
+		assert.ok(command);
+		const notifications = [];
+		await command.handler("", {
+			hasUI: true,
+			ui: { notify(message, level) { notifications.push({ message, level }); } },
+		});
+		assert.match(notifications[0].message, /Morph stats dashboard/);
+		assert.match(notifications[0].message, /\?token=stable-token/);
+		assert.match(notifications[0].message, /Total calls: 1/);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("morph_stats command returns text in non-UI mode", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	const port = testPort();
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "stable-token", storagePath: "./stats.jsonl", port } }, null, 2)}\n`,
+		"utf8",
+	);
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+		const command = pi.commands.get("morph_stats");
+		assert.ok(command);
+		const result = await command.handler("", { hasUI: false, ui: { notify() {} } });
+		assert.match(result.content[0].text, /Morph stats dashboard/);
+		assert.match(result.content[0].text, /\?token=stable-token/);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("stats dashboard port collision is non-fatal and morph_stats reports unavailable status", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwdA = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-a-"));
+	const tempCwdB = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-b-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	const port = testPort();
+	try {
+		process.chdir(tempCwdA);
+		await writeFile(
+			path.join(tempCwdA, "morph.config.json"),
+			`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "token-a", storagePath: "./stats-a.jsonl", port } }, null, 2)}\n`,
+			"utf8",
+		);
+		const extensionA = await loadExtension();
+		const piA = createFakePi();
+		await extensionA(piA);
+
+		process.chdir(tempCwdB);
+		await writeFile(
+			path.join(tempCwdB, "morph.config.json"),
+			`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "token-b", storagePath: "./stats-b.jsonl", port } }, null, 2)}\n`,
+			"utf8",
+		);
+		const extensionB = await loadExtension();
+		const piB = createFakePi();
+		await extensionB(piB);
+		assert.ok(piB.commands.has("morph_stats"));
+		const result = await piB.commands.get("morph_stats").handler("", { hasUI: false, ui: { notify() {} } });
+		assert.match(result.content[0].text, /Status: unavailable/);
+		assert.match(result.content[0].text, /failed to start/);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwdA, { recursive: true, force: true });
+		await rm(tempCwdB, { recursive: true, force: true });
+	}
+});
+
+test("tool_result stats prefer apiKey attached to result details", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	const port = testPort();
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "multiple", apiKeyFile: "./morph.env", statsDashboard: { enabled: true, storagePath: "./stats.jsonl", token: "stable-token", port } }, null, 2)}\n`,
+		"utf8",
+	);
+	await writeFile(path.join(tempCwd, "morph.env"), "first-key-1111111111\nsecond-key-2222222222\n", "utf8");
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+		const handler = pi.handlers.get("tool_result");
+		await handler(
+			{
+				toolName: "warpgrep_codebase_search",
+				details: { searchTerm: "find thing", apiKey: "second-key-2222222222" },
+				isError: false,
+				content: [{ type: "text", text: "ok" }],
+			},
+			{ cwd: tempCwd },
+		);
+		const raw = await readFile(path.join(tempCwd, "stats.jsonl"), "utf8");
+		const line = JSON.parse(raw.trim());
+		assert.equal(line.apiKeyId, "...2222222222");
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
 });
 
 test("morph_settings updates routing config through interactive flow", async () => {

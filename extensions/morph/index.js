@@ -5,6 +5,16 @@ import { withFileMutationQueue } from "@mariozechner/pi-coding-agent";
 import { Text } from "@mariozechner/pi-tui";
 import { Type } from "typebox";
 import {
+	appendStatsEvent,
+	buildStableStatsToken,
+	buildStatsDashboardConfig,
+	buildStatsEvent,
+	cleanupExpiredStats,
+	createStatsDashboardServer,
+	readStatsEvents,
+	summarizeStats,
+} from "./stats.js";
+import {
 	DEFAULT_MORPH_BASE_URL,
 	ensureGlobalMorphAgentInstruction,
 	EXISTING_CODE_MARKER,
@@ -29,22 +39,26 @@ import {
 	normalizeCodeEditInput,
 } from "./utils.js";
 
-const PLUGIN_VERSION = "0.1.7";
+const PLUGIN_VERSION = "0.1.8";
 
 function createApiKeySelector(config) {
 	const apiKeys = config.apiKeys || [];
 	let roundRobinIndex = 0;
 
 	return () => {
-		if (apiKeys.length === 0) return null;
-		if (apiKeys.length === 1) return apiKeys[0];
+		if (apiKeys.length === 0) {
+			return null;
+		}
+		if (apiKeys.length === 1) {
+			return apiKeys[0];
+		}
 		if (config.apiKeyStrategy === "random") {
 			const index = Math.floor(Math.random() * apiKeys.length);
 			return apiKeys[index];
 		}
-		const apiKey = apiKeys[roundRobinIndex % apiKeys.length];
+		const selected = apiKeys[roundRobinIndex % apiKeys.length];
 		roundRobinIndex += 1;
-		return apiKey;
+		return selected;
 	};
 }
 
@@ -53,6 +67,14 @@ function createRotatingMorphClient(ClientClass, buildOptions, selectApiKey) {
 		{},
 		{
 			get(_target, prop) {
+				if (prop === "withSelectedApiKey") {
+					return () => {
+						const apiKey = selectApiKey();
+						if (!apiKey) return null;
+						const client = new ClientClass(buildOptions(apiKey));
+						return { apiKey, client };
+					};
+				}
 				const apiKey = selectApiKey();
 				if (!apiKey) return undefined;
 				const client = new ClientClass(buildOptions(apiKey));
@@ -344,10 +366,11 @@ function buildMorphFastApplyTool(config, clients) {
 		promptSnippet:
 			"Fast apply for large or scattered edits using lazy existing-code markers.",
 		promptGuidelines: [
-			"Use morph_fastapply for large files, multiple scattered edits, or whitespace-sensitive merges.",
+			"Read the target file before choosing between native edit and morph_fastapply.",
+			"Use morph_fastapply for large files, multiple scattered edits, or whitespace-sensitive merges after preparing marker-wrapped anchor snippets.",
 			"Use morph_fastapply with // ... existing code ... markers around unchanged regions.",
 			"Use dry_run when you want a preview of the merge and diff before writing the file.",
-			"If morph_fastapply fails or is unavailable, fall back to native edit for exact replacements or write for new files.",
+			"If morph_fastapply lacks anchor context, fails, or is unavailable, fall back to native edit for exact replacements or write for new files.",
 		],
 		parameters: Type.Object({
 			target_filepath: Type.String({
@@ -376,7 +399,7 @@ function buildMorphFastApplyTool(config, clients) {
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			if (isReadonlyAgent(ctx, config)) {
 				return errorResult(
-					"morph_fastapply is blocked in readonly agents. Fallback: use native edit for exact replacements or write for new files.",
+					"morph_fastapply is blocked in readonly agents. Fallback: read the target file and use native edit for exact replacements, or use native write for new files.",
 				);
 			}
 
@@ -415,11 +438,13 @@ function buildMorphFastApplyTool(config, clients) {
 					!normalizedCodeEdit.includes(EXISTING_CODE_MARKER)
 				) {
 					return errorResult(
-						`Missing ${EXISTING_CODE_MARKER} markers for existing ${originalLineCount}-line file: ${params.target_filepath}. Fallback: use native edit for small exact replacements or add marker-wrapped context for morph_fastapply.`,
+						`Missing ${EXISTING_CODE_MARKER} markers for existing ${originalLineCount}-line file: ${params.target_filepath}. Next step: read the file, copy 1-3 exact anchor snippets around the intended edits, wrap unchanged regions with ${EXISTING_CODE_MARKER}, then retry morph_fastapply. If the change is small and exact, use native edit instead.`,
 					);
 				}
 
-				const result = await clients.morph.fastApply.applyEdit(
+				const selectedMorph = clients.morph.withSelectedApiKey?.();
+				const morphClient = selectedMorph?.client || clients.morph;
+				const result = await morphClient.fastApply.applyEdit(
 					{
 						originalCode,
 						codeEdit: normalizedCodeEdit,
@@ -434,7 +459,7 @@ function buildMorphFastApplyTool(config, clients) {
 
 				if (!result.success || !result.mergedCode) {
 					return errorResult(
-						`Morph API failed: ${result.error || "unknown error"}. Fallback: use native edit for exact replacements or write for new files.`,
+						`Morph API failed: ${result.error || "unknown error"}. Next step: read the file, tighten code_edit to exact marker-wrapped anchor snippets, then retry morph_fastapply. If the change is small and exact, use native edit instead; use native write only for brand new files.`,
 					);
 				}
 
@@ -444,7 +469,7 @@ function buildMorphFastApplyTool(config, clients) {
 					result.mergedCode.includes(EXISTING_CODE_MARKER)
 				) {
 					return errorResult(
-						"Morph API produced unsafe output containing placeholder markers. Fallback: use native edit for exact replacements.",
+						"Morph API produced unsafe output containing placeholder markers. Next step: read the file, reduce code_edit to tighter anchor snippets, and retry; otherwise use native edit for exact replacements.",
 					);
 				}
 
@@ -465,6 +490,7 @@ function buildMorphFastApplyTool(config, clients) {
 						mergedCode: result.mergedCode,
 						provider: "morph",
 						baseUrl: config.baseUrl,
+						apiKey: selectedMorph?.apiKey || null,
 					},
 				);
 			});
@@ -508,7 +534,9 @@ function buildWarpGrepTool(config, clients) {
 			}
 
 			try {
-				const generator = clients.warpGrep.execute({
+				const selectedWarpGrep = clients.warpGrep.withSelectedApiKey?.();
+				const warpGrepClient = selectedWarpGrep?.client || clients.warpGrep;
+				const generator = warpGrepClient.execute({
 					searchTerm: params.search_term,
 					repoRoot: ctx.cwd,
 					streamSteps: true,
@@ -526,6 +554,8 @@ function buildWarpGrepTool(config, clients) {
 				return textResult(formatWarpGrepResult(result), {
 					provider: "morph",
 					baseUrl: config.baseUrl,
+					searchTerm: params.search_term,
+					apiKey: selectedWarpGrep?.apiKey || null,
 				});
 			} catch (error) {
 				return errorResult(
@@ -601,7 +631,9 @@ function buildWarpGrepGithubTool(config, clients) {
 			}
 
 			try {
-				const result = await clients.warpGrep.searchGitHub({
+				const selectedWarpGrep = clients.warpGrep.withSelectedApiKey?.();
+				const warpGrepClient = selectedWarpGrep?.client || clients.warpGrep;
+				const result = await warpGrepClient.searchGitHub({
 					searchTerm: params.search_term,
 					github: locator.repo,
 					branch: params.branch,
@@ -627,6 +659,8 @@ function buildWarpGrepGithubTool(config, clients) {
 						provider: "morph",
 						baseUrl: config.baseUrl,
 						repository: locator.repo,
+						searchTerm: params.search_term,
+						apiKey: selectedWarpGrep?.apiKey || null,
 					},
 				);
 			} catch (error) {
@@ -757,12 +791,19 @@ async function runMorphCompaction(
 	}
 
 	try {
-		const result = await clients.compact.compact({
+		const selectedCompact = clients.compact.withSelectedApiKey?.();
+		const compactClient = selectedCompact?.client || clients.compact;
+		const result = await compactClient.compact({
 			messages: compactInput,
 			compressionRatio: config.compactRatio,
 			preserveRecent: 0,
 		});
 
+		const inputChars = compactInput.reduce(
+			(total, message) => total + (message.content?.length || 0),
+			0,
+		);
+		const outputChars = result.output?.length || 0;
 		return {
 			compaction: {
 				summary: result.output,
@@ -772,6 +813,10 @@ async function runMorphCompaction(
 			stats: {
 				messageCount: split.older.length,
 				charThreshold,
+				inputChars,
+				outputChars,
+				savedChars: Math.max(0, inputChars - outputChars),
+				apiKey: selectedCompact?.apiKey || null,
 			},
 		};
 	} catch (error) {
@@ -847,6 +892,10 @@ function createMorphCompactHandler(forceMorphCompactRef, strictMorphCompactRef) 
 			}
 		}
 	};
+}
+
+function resolveStatsApiKey(config, details = {}) {
+	return details.apiKey || config.apiKeys?.[0] || config.apiKey || null;
 }
 
 function formatApiKeySource(config) {
@@ -1109,9 +1158,31 @@ async function updateMorphSettingInteractively(ctx, cwd) {
 
 export default async function morphExtension(pi) {
 	const configFile = ensureMorphConfigFile(process.cwd());
-	const config = getMorphConfig(process.cwd());
+	let config = getMorphConfig(process.cwd());
+	const statsEnabled = config.statsDashboard?.enabled === true;
+	if (statsEnabled && !config.statsDashboard.token) {
+		saveMorphConfig(
+			{ statsDashboard: { token: buildStableStatsToken() } },
+			process.cwd(),
+		);
+		config = getMorphConfig(process.cwd());
+	}
 	ensureGlobalMorphAgentInstructionSafely(config);
 	const clients = await createClients(config);
+	const statsConfig = buildStatsDashboardConfig(config.statsDashboard || {});
+	if (statsEnabled) {
+		await cleanupExpiredStats(statsConfig.storagePath, statsConfig.retentionDays);
+	}
+	let statsServer = null;
+	let statsServerError = null;
+	if (statsEnabled) {
+		try {
+			statsServer = await createStatsDashboardServer(statsConfig);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			statsServerError = `Morph stats dashboard failed to start on ${statsConfig.host}:${statsConfig.port}: ${detail}`;
+		}
+	}
 	const forceMorphCompactRef = { value: false };
 	const strictMorphCompactRef = { value: false };
 	const morphCompactHandler = createMorphCompactHandler(
@@ -1136,12 +1207,18 @@ export default async function morphExtension(pi) {
 			if (configFile.created && configFile.path) {
 				ctx.ui.notify(`Created Morph config at ${configFile.path}`, "info");
 			}
+			if (statsServerError) {
+				ctx.ui.notify(statsServerError, "warning");
+			}
 		}
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
 		if (ctx.hasUI) {
 			ctx.ui.setStatus("morph", undefined);
+		}
+		if (statsServer) {
+			await statsServer.close().catch(() => {});
 		}
 	});
 
@@ -1163,7 +1240,7 @@ export default async function morphExtension(pi) {
 		}
 	});
 
-	pi.on("tool_result", async (event) => {
+	pi.on("tool_result", async (event, ctx) => {
 		if (
 			![
 				"morph_fastapply",
@@ -1174,12 +1251,33 @@ export default async function morphExtension(pi) {
 			return;
 		}
 
+		const mergedDetails = {
+			...(event.details || {}),
+			provider: "morph",
+			baseUrl: config.baseUrl || DEFAULT_MORPH_BASE_URL,
+		};
+		if (
+			statsEnabled &&
+			!(event.toolName === "morph_fastapply" && mergedDetails.dryRun)
+		) {
+			const eventStatus = event.isError ? "error" : "ok";
+			await appendStatsEvent(
+				statsConfig.storagePath,
+				buildStatsEvent({
+					kind: "tool",
+					tool: event.toolName,
+					status: eventStatus,
+					cwd: ctx?.cwd || process.cwd(),
+					apiKey: resolveStatsApiKey(config, mergedDetails),
+					details: mergedDetails,
+					error: event.isError ? summarizeResultText(event) : undefined,
+				}),
+				statsConfig.retentionDays,
+			);
+		}
+
 		return {
-			details: {
-				...(event.details || {}),
-				provider: "morph",
-				baseUrl: config.baseUrl || DEFAULT_MORPH_BASE_URL,
-			},
+			details: mergedDetails,
 		};
 	});
 
@@ -1202,6 +1300,20 @@ export default async function morphExtension(pi) {
 			forceMorphCompactRef.value = false;
 			strictMorphCompactRef.value = false;
 			if (!result) return;
+			if (statsEnabled) {
+				await appendStatsEvent(
+					statsConfig.storagePath,
+					buildStatsEvent({
+						kind: "compact",
+						tool: "compact",
+						status: "ok",
+						cwd: ctx?.cwd || process.cwd(),
+						apiKey: resolveStatsApiKey(config, result.stats),
+						details: result.stats,
+					}),
+					statsConfig.retentionDays,
+				);
+			}
 			return {
 				compaction: result.compaction,
 			};
@@ -1226,6 +1338,44 @@ export default async function morphExtension(pi) {
 			}
 		},
 	});
+
+	if (statsEnabled) {
+		pi.registerCommand("morph_stats", {
+			description: "Show the Morph stats dashboard URL and access details",
+			handler: async (_args, ctx) => {
+				const events = await readStatsEvents(statsConfig.storagePath);
+				const summary = summarizeStats(events);
+				const message = statsServer
+					? [
+						"Morph stats dashboard",
+						`- URL: ${statsServer.url}`,
+						`- Host: ${statsConfig.host}`,
+						`- Port: ${statsConfig.port}`,
+						`- Storage: ${statsConfig.storagePath}`,
+						`- Total calls: ${summary.totalCalls}`,
+						`- Edited files: ${summary.totalEditedFiles}`,
+						`- Compact savings chars: ${summary.compactSavingsChars}`,
+						statsConfig.host === "127.0.0.1"
+							? `- SSH: forward with ssh -L ${statsConfig.port}:127.0.0.1:${statsConfig.port} <host>`
+							: `- Network bind: ${statsConfig.host}`,
+					].join("\n")
+					: [
+						"Morph stats dashboard",
+						`- Status: unavailable`,
+						`- Reason: ${statsServerError || "unknown error"}`,
+						`- Storage: ${statsConfig.storagePath}`,
+						`- Total calls: ${summary.totalCalls}`,
+						`- Edited files: ${summary.totalEditedFiles}`,
+						`- Compact savings chars: ${summary.compactSavingsChars}`,
+					].join("\n");
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "info");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			},
+		});
+	}
 
 	pi.registerCommand("morph_settings", {
 		description: "Interactively update Morph routing settings",

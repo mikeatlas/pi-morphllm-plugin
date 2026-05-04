@@ -6,6 +6,8 @@ const DEFAULT_MORPH_BASE_URL = "https://api.morphllm.com";
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_WARPGREP_TIMEOUT_MS = 60000;
 const DEFAULT_COMPACT_TIMEOUT_MS = 60000;
+const DEFAULT_STATS_DASHBOARD_PORT = 47631;
+const DEFAULT_STATS_RETENTION_DAYS = 30;
 const EXISTING_CODE_MARKER = "// ... existing code ...";
 const MORPH_ROUTING_HINT_HEADER = "Morph plugin routing hints:";
 const READONLY_AGENTS = ["plan", "explore"];
@@ -18,7 +20,7 @@ const MORPH_FASTAPPLY_AGENT_BLOCK_START = "<!-- pi-morphllm-plugin:fastapply:sta
 const MORPH_FASTAPPLY_AGENT_BLOCK_END = "<!-- pi-morphllm-plugin:fastapply:end -->";
 const MORPH_FASTAPPLY_AGENT_INSTRUCTION_BLOCK = [
 	MORPH_FASTAPPLY_AGENT_BLOCK_START,
-	"Morph FastApply: For existing-file edits, always use morph_fastapply first. Use native write only for brand new files, and use native edit only as a fallback when morph_fastapply is unavailable or clearly unsuitable.",
+	"Morph FastApply: Prefer morph_fastapply first only for suitable existing-file edits after reading the file and preparing marker-wrapped anchor snippets with // ... existing code .... Use native edit for small exact replacements, and use native write only for brand new files. If morph_fastapply lacks sufficient anchor context, skip it and use native edit instead.",
 	MORPH_FASTAPPLY_AGENT_BLOCK_END,
 ].join("\n");
 
@@ -81,11 +83,22 @@ export function ensureGlobalMorphAgentInstruction() {
 	const existing = existsSync(agentsPath)
 		? readFileSync(agentsPath, "utf8")
 		: "";
-	if (
+	const blockPattern = new RegExp(
+		`${MORPH_FASTAPPLY_AGENT_BLOCK_START}[\\s\\S]*?${MORPH_FASTAPPLY_AGENT_BLOCK_END}`,
+	);
+	const hasManagedBlock =
 		existing.includes(MORPH_FASTAPPLY_AGENT_BLOCK_START) &&
-		existing.includes(MORPH_FASTAPPLY_AGENT_BLOCK_END)
-	) {
-		return { updated: false, path: agentsPath };
+		existing.includes(MORPH_FASTAPPLY_AGENT_BLOCK_END);
+	if (hasManagedBlock) {
+		const next = existing.replace(
+			blockPattern,
+			MORPH_FASTAPPLY_AGENT_INSTRUCTION_BLOCK,
+		);
+		if (next === existing) {
+			return { updated: false, path: agentsPath };
+		}
+		writeFileSync(agentsPath, next, "utf8");
+		return { updated: true, path: agentsPath };
 	}
 
 	const next = existing.trim().length
@@ -139,6 +152,14 @@ function buildDefaultJsonConfig() {
 			githubSearchMode: "force",
 			fallbackToNativeTools: true,
 		},
+		statsDashboard: {
+			enabled: false,
+			host: "127.0.0.1",
+			port: DEFAULT_STATS_DASHBOARD_PORT,
+			token: "",
+			storagePath: "~/.pi/agent/morph-stats.jsonl",
+			retentionDays: DEFAULT_STATS_RETENTION_DAYS,
+		},
 		compactContextThreshold: 0.7,
 		compactPreserveRecent: 1,
 		compactRatio: 0.3,
@@ -179,6 +200,10 @@ export function saveMorphConfig(configPatch, cwd = process.cwd()) {
 			...(current.routing || {}),
 			...(configPatch.routing || {}),
 		},
+		statsDashboard: {
+			...(current.statsDashboard || {}),
+			...(configPatch.statsDashboard || {}),
+		},
 	};
 	mkdirSync(path.dirname(targetPath), { recursive: true });
 	writeFileSync(targetPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
@@ -194,6 +219,7 @@ export function getMorphConfig(cwd = process.cwd()) {
 	);
 
 	const routing = json.routing || {};
+	const statsDashboard = json.statsDashboard || {};
 	const singleApiKey = json.apiKey;
 	const useMultipleApiKeys =
 		typeof singleApiKey === "string" &&
@@ -254,6 +280,25 @@ export function getMorphConfig(cwd = process.cwd()) {
 				true,
 			),
 		},
+		statsDashboard: {
+			enabled: parseBoolValue(statsDashboard.enabled, false),
+			host:
+				typeof statsDashboard.host === "string" && statsDashboard.host.trim().length > 0
+					? statsDashboard.host.trim()
+					: "127.0.0.1",
+			port: parseNumberValue(statsDashboard.port, DEFAULT_STATS_DASHBOARD_PORT),
+			token:
+				typeof statsDashboard.token === "string" ? statsDashboard.token.trim() : "",
+			storagePath: resolveConfigRelativePath(
+				fileConfig.path,
+				statsDashboard.storagePath || "~/.pi/agent/morph-stats.jsonl",
+				cwd,
+			),
+			retentionDays: parseNumberValue(
+				statsDashboard.retentionDays,
+				DEFAULT_STATS_RETENTION_DAYS,
+			),
+		},
 		compactContextThreshold: parseNumberValue(
 			json.compactContextThreshold,
 			0.7,
@@ -278,6 +323,8 @@ export function getMorphConfig(cwd = process.cwd()) {
 
 export {
 	DEFAULT_MORPH_BASE_URL,
+	DEFAULT_STATS_DASHBOARD_PORT,
+	DEFAULT_STATS_RETENTION_DAYS,
 	EXISTING_CODE_MARKER,
 	MORPH_ROUTING_HINT_HEADER,
 	READONLY_AGENTS,

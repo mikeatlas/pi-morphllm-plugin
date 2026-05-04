@@ -82,9 +82,10 @@ Use the extension entrypoint directly only when you intentionally want to test t
 
 Pi Morph uses guidance, not runtime blocking.
 
+- Read the target file before choosing between native `edit` and `morph_fastapply`.
 - Small exact replacements should use native `edit`.
 - Brand new files should use native `write`.
-- Large files, multi-location edits, and whitespace-sensitive merges should use `morph_fastapply`.
+- Large files, multi-location edits, and whitespace-sensitive merges should use `morph_fastapply` after preparing marker-wrapped anchor snippets.
 - If the model chooses a workable native tool anyway, the extension allows it and continues instead of blocking.
 
 ## Config
@@ -124,6 +125,14 @@ Example config:
     "codebaseSearchMode": "force",
     "githubSearchMode": "force",
     "fallbackToNativeTools": true
+  },
+  "statsDashboard": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 47631,
+    "token": "",
+    "storagePath": "~/.pi/agent/morph-stats.jsonl",
+    "retentionDays": 30
   },
   "compactContextThreshold": 0.7,
   "compactPreserveRecent": 1,
@@ -172,6 +181,12 @@ Routing config lives inside `morph.json`:
 - `routing.codebaseSearchMode` - `prefer`, `strong`, or `force` for prompt-level local WarpGrep guidance; default is `force`
 - `routing.githubSearchMode` - `prefer`, `strong`, or `force` for prompt-level public GitHub WarpGrep guidance; default is `force`
 - `routing.fallbackToNativeTools` - when `true`, Morph tool failures explicitly fall back to native Pi tools
+- `statsDashboard.enabled` - when `true`, auto-runs the Morph stats dashboard server and registers `/morph_stats`
+- `statsDashboard.host` - bind host or IP for the dashboard server; default is `127.0.0.1`
+- `statsDashboard.port` - non-standard dashboard port; default is `47631`
+- `statsDashboard.token` - stable dashboard access token sent via query string; auto-generated and persisted on first enabled load when empty
+- `statsDashboard.storagePath` - JSONL event log path for Morph stats; default is `~/.pi/agent/morph-stats.jsonl`
+- `statsDashboard.retentionDays` - retention window for stats events; default is `30`, with automatic deletion of older entries
 
 Invalid routing mode strings automatically fall back to safe defaults:
 
@@ -184,13 +199,14 @@ Invalid routing mode strings automatically fall back to safe defaults:
 - `/morph_status` shows the loaded config path, API key status, live API probe result, SDK status, base URL, feature flags, routing mode state, and whether Morph-first guidance is active.
 - `/morph_settings` opens a simple interactive menu for updating routing settings in `morph.json`.
 - `/morph_selftest` runs end-to-end checks for the API probe, FastApply, local WarpGrep, GitHub WarpGrep, and compact using temporary files and sample queries.
+- `/morph_stats` appears only when `statsDashboard.enabled` is `true`, and prints the dashboard URL, bind host, port, storage path, quick usage summary, and SSH port-forward hint for localhost binds.
 - `/morph-compact` is explicit and Morph-only: the manual command requires Morph compaction and reports a clear warning when compaction cannot run.
 - Automatic compaction is Morph-first when `autoCompactEnabled` is enabled, then falls back to Pi if Morph cannot produce a result.
 - When `autoCompactEnabled` is `false`, automatic compaction skips Morph entirely and leaves compaction to Pi.
 
 Example `/morph_status` fields:
 
-- `Morph plugin version: 0.1.7`
+- `Morph plugin version: 0.1.8`
 - `Morph config: ~/.pi/agent/morph.json`
 - `Morph API key: configured`
 - `Morph API key source: single key`, `3 keys (round-robin)`, or `key file: ~/.pi/agent/morph.env` depending on your configuration
@@ -209,14 +225,35 @@ Example `/morph_status` fields:
 
 `/morph_status` is the main summary view. Use `/morph_settings` when you want to change config interactively instead of editing JSON by hand. Reload the extension or session after credential or key-file changes so Morph clients are rebuilt with the new config. The footer also shows `MorphLLM` plus the loaded API key count, including the active strategy when multiple keys are configured.
 
+## Stats Dashboard
+
+When `statsDashboard.enabled` is turned on, Pi Morph auto-runs a local web dashboard at extension load time. The dashboard is built for both local and SSH workflows:
+
+- Access uses a stable query-string token such as `http://127.0.0.1:47631/?token=...`
+- When `statsDashboard.token` is empty, the plugin generates one once and saves it back into your active config file
+- Storage uses JSONL so each Morph activity appends a lightweight event record
+- Events older than `statsDashboard.retentionDays` are automatically deleted
+- `morph_fastapply` dry runs are intentionally not recorded
+- File activity is grouped by project / repo / folder, then listed per edited file
+- Multiple-key usage is summarized with safe identifiers based on the last 10 characters of each key
+
+For SSH usage with the default localhost bind:
+
+```bash
+ssh -L 47631:127.0.0.1:47631 user@host
+```
+
+Then open the URL shown by `/morph_stats` in your local browser.
+
 ## Tools
 
 - `morph_fastapply` handles large or scattered edits in existing files using `// ... existing code ...` markers and supports `dry_run` previews.
+- Read the file first and provide `code_edit` as marker-wrapped anchor snippets, not feature-level intent alone.
 - `warpgrep_codebase_search` answers exploratory questions about the current workspace.
 - `warpgrep_github_search` searches public GitHub repositories without cloning them locally.
 - Tool preference strength and fallback behavior are controlled by `routing` in `morph.json`.
-- In `force` mode, the extension applies the strongest Morph-first guidance in prompts and tool descriptions, but native tools remain available.
-- In `strong` mode, the extension strongly prefers Morph tools for suitable cases.
+- In `force` mode, the extension applies the strongest Morph-first guidance in prompts and tool descriptions for suitable cases after the file has been read and anchor snippets are available, but native tools remain available.
+- In `strong` mode, the extension strongly prefers Morph tools for suitable cases after the file has been read and anchor snippets are available.
 - In `prefer` mode, the extension gives a softer recommendation without changing tool availability.
 
 Example `morph_fastapply` diff preview:
@@ -247,6 +284,7 @@ This package uses Pi extension hooks rather than command aliases alone.
 - `model_select` tracks the active model context window.
 - `session_before_compact` runs Morph compaction before Pi falls back to its normal compactor, so automatic compaction stays Morph-first while preserving Pi as the safety net whenever `autoCompactEnabled` is on.
 - When `autoCompactEnabled` is off, `session_before_compact` skips Morph and leaves automatic compaction to Pi.
+- When `statsDashboard.enabled` is on, tool results and Morph compaction activity are also appended to the JSONL stats log.
 - `/morph-compact` uses the same hook-based path and always requires Morph compaction instead of silently falling back to Pi.
 
 ## Development

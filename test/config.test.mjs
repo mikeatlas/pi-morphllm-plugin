@@ -105,6 +105,10 @@ test("prefers global ~/.pi/agent/morph.json over project files", async () => {
 		assert.equal(config.routing.codebaseSearchMode, "force");
 		assert.equal(config.routing.githubSearchMode, "force");
 		assert.equal(config.routing.fallbackToNativeTools, true);
+		assert.equal(config.statsDashboard.enabled, false);
+		assert.equal(config.statsDashboard.host, "127.0.0.1");
+		assert.equal(config.statsDashboard.port, 47631);
+		assert.equal(config.statsDashboard.retentionDays, 30);
 		assert.equal(
 			config.configPath,
 			path.join(tempHome, ".pi", "agent", "morph.json"),
@@ -145,6 +149,7 @@ test("loads config from .pi/morph.json when global config is absent", async () =
 		assert.equal(config.routing.editMode, "force");
 		assert.equal(config.routing.codebaseSearchMode, "force");
 		assert.equal(config.routing.githubSearchMode, "force");
+		assert.equal(config.statsDashboard.enabled, false);
 		assert.equal(config.configPath, path.join(tempDir, ".pi", "morph.json"));
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;
@@ -210,6 +215,9 @@ test("ensureMorphConfigFile creates global config by default", async () => {
 		assert.equal(json.routing.editMode, "force");
 		assert.equal(json.routing.codebaseSearchMode, "force");
 		assert.equal(json.routing.githubSearchMode, "force");
+		assert.equal(json.statsDashboard.enabled, false);
+		assert.equal(json.statsDashboard.port, 47631);
+		assert.equal(json.statsDashboard.retentionDays, 30);
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;
 		else process.env.HOME = previousHome;
@@ -232,7 +240,8 @@ test("ensureGlobalMorphAgentInstruction creates a dedicated AGENTS.md block once
 		const agentsPath = path.join(tempHome, ".pi", "agent", "AGENTS.md");
 		const firstRaw = await readFile(agentsPath, "utf8");
 		assert.match(firstRaw, /<!-- pi-morphllm-plugin:fastapply:start -->/);
-		assert.match(firstRaw, /always use morph_fastapply first/);
+		assert.match(firstRaw, /Prefer morph_fastapply first only for suitable existing-file edits/);
+		assert.match(firstRaw, /skip it and use native edit instead/);
 		assert.match(firstRaw, /<!-- pi-morphllm-plugin:fastapply:end -->/);
 
 		const second = mod.ensureGlobalMorphAgentInstruction();
@@ -243,6 +252,81 @@ test("ensureGlobalMorphAgentInstruction creates a dedicated AGENTS.md block once
 		if (previousHome === undefined) delete process.env.HOME;
 		else process.env.HOME = previousHome;
 		await rm(tempHome, { recursive: true, force: true });
+	}
+});
+
+test("ensureGlobalMorphAgentInstruction refreshes an outdated managed block", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const mod = await import(
+		`../extensions/morph/config.js?${Date.now()}-${Math.random()}`
+	);
+	const previousHome = process.env.HOME;
+	process.env.HOME = tempHome;
+	try {
+		const agentsPath = path.join(tempHome, ".pi", "agent", "AGENTS.md");
+		await mkdir(path.dirname(agentsPath), { recursive: true });
+		await writeFile(
+			agentsPath,
+			[
+				"before",
+				"<!-- pi-morphllm-plugin:fastapply:start -->",
+				"Morph FastApply: For existing-file edits, always use morph_fastapply first.",
+				"<!-- pi-morphllm-plugin:fastapply:end -->",
+				"after",
+			].join("\n"),
+			"utf8",
+		);
+
+		const result = mod.ensureGlobalMorphAgentInstruction();
+		assert.equal(result.updated, true);
+		const raw = await readFile(agentsPath, "utf8");
+		assert.match(raw, /^before/m);
+		assert.match(raw, /Prefer morph_fastapply first only for suitable existing-file edits/);
+		assert.match(raw, /after$/m);
+		assert.doesNotMatch(raw, /always use morph_fastapply first/);
+	} finally {
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+	}
+});
+
+test("statsDashboard config is parsed from JSON config", async () => {
+	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-config-"));
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	await writeFile(
+		path.join(tempDir, "morph.config.json"),
+		JSON.stringify({
+			statsDashboard: {
+				enabled: true,
+				host: "0.0.0.0",
+				port: 49001,
+				token: "stable-token",
+				storagePath: "./stats.jsonl",
+				retentionDays: 15,
+			},
+		}),
+		"utf8",
+	);
+
+	const previousCwd = process.cwd();
+	process.chdir(tempDir);
+	const previousHome = process.env.HOME;
+	process.env.HOME = tempHome;
+	try {
+		const config = await loadConfig(tempDir);
+		assert.equal(config.statsDashboard.enabled, true);
+		assert.equal(config.statsDashboard.host, "0.0.0.0");
+		assert.equal(config.statsDashboard.port, 49001);
+		assert.equal(config.statsDashboard.token, "stable-token");
+		assert.equal(config.statsDashboard.storagePath, path.join(tempDir, "stats.jsonl"));
+		assert.equal(config.statsDashboard.retentionDays, 15);
+	} finally {
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		process.chdir(previousCwd);
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempDir, { recursive: true, force: true });
 	}
 });
 

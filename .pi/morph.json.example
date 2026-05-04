@@ -14,6 +14,14 @@
     "fallbackToNativeTools": true,
     "forceMorphCompactCommand": true
   },
+  "statsDashboard": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 47631,
+    "token": "",
+    "storagePath": "~/.pi/agent/morph-stats.jsonl",
+    "retentionDays": 30
+  },
   "compactContextThreshold": 0.7,
   "compactPreserveRecent": 1,
   "compactRatio": 0.3,
