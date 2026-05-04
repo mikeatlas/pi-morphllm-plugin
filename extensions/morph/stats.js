@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +12,9 @@ const DEFAULT_STATS_STORAGE_PATH = path.resolve(
 	".pi/agent/morph-stats.jsonl",
 );
 const statsFileQueues = new Map();
+const STATS_LOCK_RETRY_MS = 25;
+const STATS_LOCK_TIMEOUT_MS = 5000;
+const STATS_STALE_LOCK_MS = 30000;
 
 function escapeHtml(value) {
 	return String(value ?? "")
@@ -178,12 +181,94 @@ export async function readStatsEvents(storagePath) {
 	}
 }
 
+function sleep(ms) {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function buildStatsLockPath(storagePath) {
+	return `${storagePath}.lock`;
+}
+
+function buildStatsLockContent() {
+	return JSON.stringify({ pid: process.pid, createdAt: Date.now() });
+}
+
+function isProcessAlive(pid) {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		const code = error && typeof error === "object" ? error.code : undefined;
+		return code === "EPERM";
+	}
+}
+
+async function clearStaleStatsLock(lockPath) {
+	try {
+		const raw = await readFile(lockPath, "utf8");
+		const parsed = JSON.parse(raw);
+		const createdAt = Number(parsed?.createdAt);
+		const pid = Number(parsed?.pid);
+		const isStaleByAge = !Number.isFinite(createdAt) || Date.now() - createdAt > STATS_STALE_LOCK_MS;
+		const isStaleByPid = !isProcessAlive(pid);
+		if (isStaleByAge || isStaleByPid) {
+			await rm(lockPath, { force: true }).catch(() => {});
+			return true;
+		}
+	} catch {
+		await rm(lockPath, { force: true }).catch(() => {});
+		return true;
+	}
+	return false;
+}
+
+async function withStatsFileLock(storagePath, operation) {
+	const lockPath = buildStatsLockPath(storagePath);
+	const start = Date.now();
+	let handle = null;
+	while (true) {
+		try {
+			await mkdir(path.dirname(lockPath), { recursive: true });
+			handle = await open(lockPath, "wx");
+			await handle.writeFile(buildStatsLockContent(), "utf8");
+			break;
+		} catch (error) {
+			if (handle) {
+				await handle.close().catch(() => {});
+				handle = null;
+			}
+			const code = error && typeof error === "object" ? error.code : undefined;
+			if (code !== "EEXIST") {
+				throw error;
+			}
+			const cleared = await clearStaleStatsLock(lockPath);
+			if (!cleared && Date.now() - start >= STATS_LOCK_TIMEOUT_MS) {
+				throw new Error(`Timed out waiting for Morph stats lock: ${lockPath}`);
+			}
+			await sleep(STATS_LOCK_RETRY_MS);
+			continue;
+		}
+	}
+
+	try {
+		return await operation();
+	} finally {
+		if (handle) {
+			await handle.close().catch(() => {});
+		}
+		await rm(lockPath, { force: true }).catch(() => {});
+	}
+}
+
 export async function writeStatsEvents(storagePath, events) {
 	await mkdir(path.dirname(storagePath), { recursive: true });
 	const content = events.length
 		? `${events.map((event) => JSON.stringify(event)).join("\n")}\n`
 		: "";
-	await writeFile(storagePath, content, "utf8");
+	const tempPath = `${storagePath}.${process.pid}.${Date.now()}.tmp`;
+	await writeFile(tempPath, content, "utf8");
+	await rename(tempPath, storagePath);
 }
 
 function queueStatsFileOperation(storagePath, operation) {
@@ -216,16 +301,26 @@ async function cleanupExpiredStatsUnlocked(storagePath, retentionDays) {
 
 export async function cleanupExpiredStats(storagePath, retentionDays) {
 	return queueStatsFileOperation(storagePath, () =>
-		cleanupExpiredStatsUnlocked(storagePath, retentionDays),
+		withStatsFileLock(storagePath, () =>
+			cleanupExpiredStatsUnlocked(storagePath, retentionDays),
+		),
 	);
 }
 
 export async function appendStatsEvent(storagePath, event, retentionDays) {
-	return queueStatsFileOperation(storagePath, async () => {
-		await cleanupExpiredStatsUnlocked(storagePath, retentionDays);
-		await mkdir(path.dirname(storagePath), { recursive: true });
-		await appendFile(storagePath, `${JSON.stringify(event)}\n`, "utf8");
-	});
+	return queueStatsFileOperation(storagePath, () =>
+		withStatsFileLock(storagePath, async () => {
+			const events = await readStatsEvents(storagePath);
+			const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+			const filtered = events.filter((entry) => {
+				const ts = new Date(entry.ts).getTime();
+				return Number.isFinite(ts) && ts >= cutoff;
+			});
+			filtered.push(event);
+			await writeStatsEvents(storagePath, filtered);
+			return { removed: events.length - filtered.length, kept: filtered.length };
+		}),
+	);
 }
 
 export function summarizeStats(events) {

@@ -1,6 +1,7 @@
 import { mkdtemp, readFile as readFileFs, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { withFileMutationQueue } from "@mariozechner/pi-coding-agent";
 import { Text } from "@mariozechner/pi-tui";
 import { Type } from "typebox";
@@ -60,6 +61,53 @@ function createApiKeySelector(config) {
 		roundRobinIndex += 1;
 		return selected;
 	};
+}
+
+async function tryOpenUrl(url) {
+	if (!url) {
+		return { ok: false, reason: "missing URL" };
+	}
+
+	const platform = process.platform;
+	let command = null;
+	let args = [];
+
+	if (platform === "darwin") {
+		command = "open";
+		args = [url];
+	} else if (platform === "win32") {
+		command = "cmd";
+		args = ["/c", "start", "", url];
+	} else {
+		command = "xdg-open";
+		args = [url];
+	}
+
+	return new Promise((resolve) => {
+		let settled = false;
+		try {
+			const child = spawn(command, args, {
+				stdio: "ignore",
+				detached: true,
+			});
+			child.on("error", (error) => {
+				if (settled) return;
+				settled = true;
+				resolve({ ok: false, reason: error.message });
+			});
+			child.unref();
+			queueMicrotask(() => {
+				if (settled) return;
+				settled = true;
+				resolve({ ok: true });
+			});
+		} catch (error) {
+			resolve({
+				ok: false,
+				reason: error instanceof Error ? error.message : String(error),
+			});
+		}
+	});
 }
 
 function createRotatingMorphClient(ClientClass, buildOptions, selectApiKey) {
@@ -1170,18 +1218,42 @@ export default async function morphExtension(pi) {
 	ensureGlobalMorphAgentInstructionSafely(config);
 	const clients = await createClients(config);
 	const statsConfig = buildStatsDashboardConfig(config.statsDashboard || {});
-	if (statsEnabled) {
-		await cleanupExpiredStats(statsConfig.storagePath, statsConfig.retentionDays);
-	}
 	let statsServer = null;
 	let statsServerError = null;
-	if (statsEnabled) {
-		try {
-			statsServer = await createStatsDashboardServer(statsConfig);
-		} catch (error) {
-			const detail = error instanceof Error ? error.message : String(error);
-			statsServerError = `Morph stats dashboard failed to start on ${statsConfig.host}:${statsConfig.port}: ${detail}`;
+	let activeSessionCount = 0;
+	let statsServerStarting = null;
+	const setStatsServerError = (error) => {
+		const detail = error instanceof Error ? error.message : String(error);
+		statsServerError = `Morph stats dashboard failed to start on ${statsConfig.host}:${statsConfig.port}: ${detail}`;
+	};
+	const ensureStatsServerStarted = async () => {
+		if (!statsEnabled || statsServer) {
+			return statsServer;
 		}
+		if (statsServerStarting) {
+			return statsServerStarting;
+		}
+		statsServerStarting = (async () => {
+			try {
+				statsServer = await createStatsDashboardServer(statsConfig);
+				statsServerError = null;
+				return statsServer;
+			} catch (error) {
+				setStatsServerError(error);
+				return null;
+			} finally {
+				statsServerStarting = null;
+			}
+		})();
+		return statsServerStarting;
+	};
+	if (statsEnabled) {
+		cleanupExpiredStats(statsConfig.storagePath, statsConfig.retentionDays).catch(
+			(error) => {
+				setStatsServerError(error);
+			},
+		);
+		await ensureStatsServerStarted();
 	}
 	const forceMorphCompactRef = { value: false };
 	const strictMorphCompactRef = { value: false };
@@ -1202,6 +1274,10 @@ export default async function morphExtension(pi) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		activeSessionCount += 1;
+		if (statsEnabled && !statsServer) {
+			await ensureStatsServerStarted();
+		}
 		if (ctx.hasUI) {
 			ctx.ui.setStatus("morph", formatMorphFooterStatus(config));
 			if (configFile.created && configFile.path) {
@@ -1217,8 +1293,11 @@ export default async function morphExtension(pi) {
 		if (ctx.hasUI) {
 			ctx.ui.setStatus("morph", undefined);
 		}
-		if (statsServer) {
-			await statsServer.close().catch(() => {});
+		activeSessionCount = Math.max(0, activeSessionCount - 1);
+		if (statsServer && activeSessionCount === 0) {
+			const serverToClose = statsServer;
+			statsServer = null;
+			await serverToClose.close().catch(() => {});
 		}
 	});
 
@@ -1368,6 +1447,19 @@ export default async function morphExtension(pi) {
 						`- Edited files: ${summary.totalEditedFiles}`,
 						`- Compact savings chars: ${summary.compactSavingsChars}`,
 					].join("\n");
+				if (statsServer && statsConfig.autoOpen) {
+					const openResult = await tryOpenUrl(statsServer.url);
+					if (!openResult.ok) {
+						const openFailure = `Could not auto-open browser: ${openResult.reason}`;
+						if (ctx.hasUI) {
+							ctx.ui.notify(openFailure, "warning");
+						} else {
+							return {
+								content: [{ type: "text", text: `${message}\n- Auto-open: failed (${openResult.reason})` }],
+							};
+						}
+					}
+				}
 				if (ctx.hasUI) {
 					ctx.ui.notify(message, "info");
 					return;

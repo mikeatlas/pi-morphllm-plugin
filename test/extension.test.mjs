@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { buildStatsEvent, cleanupExpiredStats } from "../extensions/morph/stats.js";
 import path from "node:path";
 import os from "node:os";
 import test from "node:test";
+import { createServer as createNetServer } from "node:net";
 import {
 	AuthStorage,
 	createAgentSession,
@@ -42,6 +44,21 @@ function createFakePi() {
 
 function testPort() {
 	return 48000 + Math.floor(Math.random() * 1000);
+}
+
+async function reserveTestPort() {
+	const server = createNetServer();
+	await new Promise((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", () => {
+			server.off("error", reject);
+			resolve();
+		});
+	});
+	const address = server.address();
+	const port = typeof address === "object" && address ? address.port : 0;
+	await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+	return port;
 }
 
 test("before_agent_start does not duplicate Morph routing hints", async () => {
@@ -440,20 +457,34 @@ test("morph_status classifies network probe failures", async () => {
 });
 
 test("extension still registers Morph tools without API key", async () => {
-	const extension = await loadExtension();
-	const pi = createFakePi();
-	await extension(pi);
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
 
-	assert.deepEqual(pi.tools.map((tool) => tool.name).sort(), [
-		"morph_fastapply",
-		"warpgrep_codebase_search",
-		"warpgrep_github_search",
-	]);
-	assert.ok(pi.commands.has("morph_status"));
-	assert.ok(pi.commands.has("morph_settings"));
-	assert.ok(pi.commands.has("morph_selftest"));
-	assert.ok(pi.commands.has("morph-compact"));
-	assert.equal(pi.commands.has("morph_stats"), false);
+		assert.deepEqual(pi.tools.map((tool) => tool.name).sort(), [
+			"morph_fastapply",
+			"warpgrep_codebase_search",
+			"warpgrep_github_search",
+		]);
+		assert.ok(pi.commands.has("morph_status"));
+		assert.ok(pi.commands.has("morph_settings"));
+		assert.ok(pi.commands.has("morph_selftest"));
+		assert.ok(pi.commands.has("morph-compact"));
+		assert.equal(pi.commands.has("morph_stats"), false);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
 });
 
 test("morph_stats command is registered only when stats dashboard is enabled", async () => {
@@ -563,6 +594,7 @@ test("stats cleanup removes events older than retention window", async () => {
 		const extension = await loadExtension();
 		const pi = createFakePi();
 		await extension(pi);
+		await cleanupExpiredStats(path.join(tempCwd, "stats.jsonl"), 30);
 		const raw = await readFile(path.join(tempCwd, "stats.jsonl"), "utf8");
 		assert.equal(raw.trim(), "");
 	} finally {
@@ -924,7 +956,7 @@ test("morph_stats command reports dashboard URL and summary", async () => {
 	const port = testPort();
 	await writeFile(
 		path.join(tempCwd, "morph.config.json"),
-		`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "stable-token", storagePath: "./stats.jsonl", port } }, null, 2)}\n`,
+		`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "stable-token", autoOpen: false, storagePath: "./stats.jsonl", port } }, null, 2)}\n`,
 		"utf8",
 	);
 	await writeFile(
@@ -965,7 +997,7 @@ test("morph_stats command returns text in non-UI mode", async () => {
 	const port = testPort();
 	await writeFile(
 		path.join(tempCwd, "morph.config.json"),
-		`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "stable-token", storagePath: "./stats.jsonl", port } }, null, 2)}\n`,
+		`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "stable-token", autoOpen: false, storagePath: "./stats.jsonl", port } }, null, 2)}\n`,
 		"utf8",
 	);
 	try {
@@ -998,7 +1030,7 @@ test("stats dashboard port collision is non-fatal and morph_stats reports unavai
 		process.chdir(tempCwdA);
 		await writeFile(
 			path.join(tempCwdA, "morph.config.json"),
-			`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "token-a", storagePath: "./stats-a.jsonl", port } }, null, 2)}\n`,
+			`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "token-a", autoOpen: false, storagePath: "./stats-a.jsonl", port } }, null, 2)}\n`,
 			"utf8",
 		);
 		const extensionA = await loadExtension();
@@ -1008,7 +1040,7 @@ test("stats dashboard port collision is non-fatal and morph_stats reports unavai
 		process.chdir(tempCwdB);
 		await writeFile(
 			path.join(tempCwdB, "morph.config.json"),
-			`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "token-b", storagePath: "./stats-b.jsonl", port } }, null, 2)}\n`,
+			`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "token-b", autoOpen: false, storagePath: "./stats-b.jsonl", port } }, null, 2)}\n`,
 			"utf8",
 		);
 		const extensionB = await loadExtension();
@@ -1028,6 +1060,77 @@ test("stats dashboard port collision is non-fatal and morph_stats reports unavai
 	}
 });
 
+test("stats dashboard stays up until the last session shuts down", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	const port = await reserveTestPort();
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "stable-token", autoOpen: false, storagePath: "./stats.jsonl", port } }, null, 2)}\n`,
+		"utf8",
+	);
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+		const start = pi.handlers.get("session_start");
+		const shutdown = pi.handlers.get("session_shutdown");
+		assert.ok(start);
+		assert.ok(shutdown);
+
+		const uiCtx = { hasUI: true, ui: { setStatus() {}, notify() {} } };
+		await start({}, uiCtx);
+		await start({}, uiCtx);
+		await shutdown({}, uiCtx);
+
+		const resultWhileOneSessionRemains = await pi.commands.get("morph_stats").handler("", { hasUI: false, ui: { notify() {} } });
+		assert.match(resultWhileOneSessionRemains.content[0].text, /http:\/\/127\.0\.0\.1:/);
+		assert.doesNotMatch(resultWhileOneSessionRemains.content[0].text, /Status: unavailable/);
+
+		await shutdown({}, uiCtx);
+		const resultAfterLastShutdown = await pi.commands.get("morph_stats").handler("", { hasUI: false, ui: { notify() {} } });
+		assert.match(resultAfterLastShutdown.content[0].text, /Status: unavailable/);
+
+		await start({}, uiCtx);
+		const resultAfterRestart = await pi.commands.get("morph_stats").handler("", { hasUI: false, ui: { notify() {} } });
+		assert.match(resultAfterRestart.content[0].text, /http:\/\/127\.0\.0\.1:/);
+		assert.doesNotMatch(resultAfterRestart.content[0].text, /Status: unavailable/);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("cleanupExpiredStats clears stale lock files", async () => {
+	const tempStatsDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-stats-"));
+	const storagePath = path.join(tempStatsDir, "stats.jsonl");
+	const lockPath = `${storagePath}.lock`;
+	const staleEvent = buildStatsEvent({
+		kind: "tool",
+		tool: "morph_fastapply",
+		status: "ok",
+		cwd: tempStatsDir,
+		apiKey: "stale-key-1234567890",
+		details: { path: "src/demo.ts" },
+	});
+	try {
+		await writeFile(storagePath, `${JSON.stringify(staleEvent)}\n`, "utf8");
+		await writeFile(lockPath, JSON.stringify({ pid: 999999, createdAt: Date.now() - 60000 }), "utf8");
+		const result = await cleanupExpiredStats(storagePath, 30);
+		assert.equal(result.kept, 1);
+		await assert.rejects(() => readFile(lockPath, "utf8"), /ENOENT/);
+	} finally {
+		await rm(tempStatsDir, { recursive: true, force: true });
+	}
+});
+
 test("tool_result stats prefer apiKey attached to result details", async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
@@ -1038,7 +1141,7 @@ test("tool_result stats prefer apiKey attached to result details", async () => {
 	const port = testPort();
 	await writeFile(
 		path.join(tempCwd, "morph.config.json"),
-		`${JSON.stringify({ apiKey: "multiple", apiKeyFile: "./morph.env", statsDashboard: { enabled: true, storagePath: "./stats.jsonl", token: "stable-token", port } }, null, 2)}\n`,
+		`${JSON.stringify({ apiKey: "multiple", apiKeyFile: "./morph.env", statsDashboard: { enabled: true, autoOpen: false, storagePath: "./stats.jsonl", token: "stable-token", port } }, null, 2)}\n`,
 		"utf8",
 	);
 	await writeFile(path.join(tempCwd, "morph.env"), "first-key-1111111111\nsecond-key-2222222222\n", "utf8");
