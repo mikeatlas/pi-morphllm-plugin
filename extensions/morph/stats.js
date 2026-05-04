@@ -594,10 +594,14 @@ export function renderStatsDashboard(summary, options) {
 		.summary-pill strong { display:block; margin-top:8px; color:var(--fg); font-size:14px; font-weight:500; }
 		.section-shell { display:grid; gap:16px; }
 		.pagination-bar { display:flex; justify-content:space-between; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px; }
-		.pagination-group { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+		.pagination-group { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 		.pagination-label { color:var(--fg-muted); font-size:12px; }
+		.pagination-select {
+			height:34px; min-width:72px; background:var(--bg-2); color:var(--fg); border:1px solid var(--hairline-2);
+			border-radius:10px; padding:0 30px 0 10px; text-transform:none; letter-spacing:.03em; font-size:12px;
+		}
 		.pagination-button {
-			height:40px; background:var(--bg-2); color:var(--fg); border:1px solid var(--hairline-2); border-radius:10px; padding:0 12px; cursor:pointer;
+			height:34px; min-width:56px; background:var(--bg-2); color:var(--fg); border:1px solid var(--hairline-2); border-radius:10px; padding:0 10px; cursor:pointer;
 			transition: border-color 180ms ease, background 180ms ease, color 180ms ease;
 		}
 		.pagination-button[disabled] { opacity:.45; cursor:not-allowed; }
@@ -756,7 +760,7 @@ export function renderStatsDashboard(summary, options) {
 				<div class="pagination-bar">
 					<div class="pagination-group">
 						<span class="pagination-label">Recent events per page</span>
-						<select id="recent-page-size">
+						<select id="recent-page-size" class="pagination-select">
 							<option value="5">5</option>
 							<option value="10" selected>10</option>
 							<option value="20">20</option>
@@ -775,7 +779,7 @@ export function renderStatsDashboard(summary, options) {
 				<div class="pagination-bar">
 					<div class="pagination-group">
 						<span class="pagination-label">Project cards per page</span>
-						<select id="projects-page-size">
+						<select id="projects-page-size" class="pagination-select">
 							<option value="3">3</option>
 							<option value="5" selected>5</option>
 							<option value="10">10</option>
