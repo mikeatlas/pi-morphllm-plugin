@@ -417,43 +417,50 @@ function renderApiKeyRows(summary) {
 		</div>`;
 }
 
+function buildRecentRowSearchBlob(event) {
+	const target = event.file || event.repository || "-";
+	return [
+		event.tool,
+		event.status,
+		event.project,
+		target,
+		event.apiKeyId,
+		event.searchTerm,
+	]
+		.filter(Boolean)
+		.join(" ")
+		.toLowerCase();
+}
+
+function buildRecentRowMarkup(event) {
+	const target = event.file || event.repository || "-";
+	const searchBlob = buildRecentRowSearchBlob(event);
+	return `
+		<tr
+			data-tool="${escapeHtml(event.tool || "")}" 
+			data-status="${escapeHtml(event.status || "")}" 
+			data-project="${escapeHtml(event.project || "")}" 
+			data-key="${escapeHtml(event.apiKeyId || "")}" 
+			data-search="${escapeHtml(searchBlob)}"
+		>
+			<td>${escapeHtml(formatDateTime(event.ts))}</td>
+			<td><code>${escapeHtml(event.tool)}</code></td>
+			<td>${escapeHtml(event.status)}</td>
+			<td>${escapeHtml(event.project)}</td>
+			<td><code>${escapeHtml(target)}</code></td>
+			<td><code>${escapeHtml(event.apiKeyId || "-")}</code></td>
+		</tr>`;
+}
+
 function renderRecentRows(summary) {
 	if (summary.recentEvents.length === 0) {
 		return `<tr><td colspan="6" class="empty">No recent activity yet.</td></tr>`;
 	}
-	return summary.recentEvents
-		.map(
-			(event) => {
-				const target = event.file || event.repository || "-";
-				const searchBlob = [
-					event.tool,
-					event.status,
-					event.project,
-					target,
-					event.apiKeyId,
-					event.searchTerm,
-				]
-					.filter(Boolean)
-					.join(" ")
-					.toLowerCase();
-				return `
-			<tr
-				data-tool="${escapeHtml(event.tool || "")}" 
-				data-status="${escapeHtml(event.status || "")}" 
-				data-project="${escapeHtml(event.project || "")}" 
-				data-key="${escapeHtml(event.apiKeyId || "")}" 
-				data-search="${escapeHtml(searchBlob)}"
-			>
-				<td>${escapeHtml(formatDateTime(event.ts))}</td>
-				<td><code>${escapeHtml(event.tool)}</code></td>
-				<td>${escapeHtml(event.status)}</td>
-				<td>${escapeHtml(event.project)}</td>
-				<td><code>${escapeHtml(target)}</code></td>
-				<td><code>${escapeHtml(event.apiKeyId || "-")}</code></td>
-			</tr>`;
-			},
-		)
-		.join("");
+	return summary.recentEvents.map(buildRecentRowMarkup).join("");
+}
+
+function renderSummarySnapshot(summary, options) {
+	return JSON.stringify({ summary, options }).replace(/</g, "\\u003c");
 }
 
 export function renderStatsDashboard(summary, options) {
@@ -582,6 +589,11 @@ export function renderStatsDashboard(summary, options) {
 		}
 		.toolbar { display:flex; justify-content:space-between; gap:16px; align-items:flex-end; flex-wrap:wrap; }
 		.results-meta { color:var(--fg-muted); font-size:13px; }
+		.live-dot { display:inline-flex; align-items:center; gap:8px; }
+		.live-dot::before {
+			content:""; width:8px; height:8px; border-radius:999px; background:var(--ok);
+			box-shadow:0 0 0 4px rgba(107,210,154,0.12);
+		}
 		.active-summary {
 			display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:12px;
 		}
@@ -624,7 +636,7 @@ export function renderStatsDashboard(summary, options) {
 				<h1>Track <em>Morph</em> usage, compaction savings, and edited files by project.</h1>
 				<p>Auto-run dashboard for local and SSH workflows. Tokenized access, 30-day retention, and project-first grouping keep the data readable without turning the plugin into a full monitoring stack.</p>
 			</div>
-			<div class="card status-card">
+			<div class="card status-card" id="status-card">
 				<div class="row"><span class="muted">Host</span><strong>${escapeHtml(options.host)}</strong></div>
 				<div class="row"><span class="muted">Port</span><strong>${escapeHtml(String(options.port))}</strong></div>
 				<div class="row"><span class="muted">Storage</span><strong><code>${escapeHtml(options.storagePath)}</code></strong></div>
@@ -633,7 +645,7 @@ export function renderStatsDashboard(summary, options) {
 		</div>
 	</section>
 	<section>
-		<div class="wrap grid-4">
+		<div class="wrap grid-4" id="stats-metrics-grid">
 			<div class="stat"><span class="muted">Total calls</span><strong>${formatNumber(summary.totalCalls)}</strong></div>
 			<div class="stat"><span class="muted">Success</span><strong>${formatNumber(summary.successCount)}</strong></div>
 			<div class="stat"><span class="muted">Compact savings</span><strong>${formatNumber(summary.compactSavingsChars)}</strong></div>
@@ -649,7 +661,7 @@ export function renderStatsDashboard(summary, options) {
 						<h2>Operate the <em>dashboard</em> like a query surface.</h2>
 						<p>Search first, then tighten the view with scoped filters and sorting. The layout is optimized for scanning large activity logs without losing the editorial rhythm.</p>
 					</div>
-					<p class="results-meta" id="filter-meta">Showing all projects and recent events.</p>
+					<p class="results-meta live-dot" id="filter-meta">Showing all projects and recent events.</p>
 				</div>
 				<div class="command-bar">
 					<div class="command-icon">/</div>
@@ -742,7 +754,7 @@ export function renderStatsDashboard(summary, options) {
 						<h2>Multiple key <em>rotation</em> and hit counts.</h2>
 					</div>
 				</div>
-				${renderApiKeyRows(summary)}
+				<div id="api-keys-panel">${renderApiKeyRows(summary)}</div>
 			</section>
 			<section class="card">
 				<div class="card-head">
@@ -801,6 +813,7 @@ export function renderStatsDashboard(summary, options) {
 			<p class="footer-note">Access token is provided through the dashboard URL query string. Data older than ${escapeHtml(String(options.retentionDays))} days is automatically removed.</p>
 		</div>
 	</section>
+	<script id="stats-snapshot" type="application/json">${renderSummarySnapshot(summary, options)}</script>
 	<script>
 		(() => {
 			const searchInput = document.getElementById("stats-search");
@@ -830,7 +843,14 @@ export function renderStatsDashboard(summary, options) {
 			const state = {
 				recentPage: 1,
 				projectsPage: 1,
+				autoRefreshMs: 10000,
+				refreshInFlight: false,
 			};
+
+			const snapshotNode = document.getElementById("stats-snapshot");
+			const statusCard = document.getElementById("status-card");
+			const metricsGrid = document.getElementById("stats-metrics-grid");
+			const apiKeysPanel = document.getElementById("api-keys-panel");
 
 			const normalize = (value) => String(value || "").trim().toLowerCase();
 
@@ -992,6 +1012,98 @@ export function renderStatsDashboard(summary, options) {
 				applyFilters();
 			};
 
+			const canAutoRefresh = () => {
+				if (document.hidden) return false;
+				const active = document.activeElement;
+				if (!active) return true;
+				return !["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName);
+			};
+
+			const renderMetricsMarkup = (summary) => [
+				'<div class="stat"><span class="muted">Total calls</span><strong>' + summary.totalCalls + '</strong></div>',
+				'<div class="stat"><span class="muted">Success</span><strong>' + summary.successCount + '</strong></div>',
+				'<div class="stat"><span class="muted">Compact savings</span><strong>' + summary.compactSavingsChars + '</strong></div>',
+				'<div class="stat"><span class="muted">Edited files</span><strong>' + summary.totalEditedFiles + '</strong></div>',
+			].join('');
+
+			const renderStatusCardMarkup = (summary, options) => [
+				'<div class="row"><span class="muted">Host</span><strong>' + options.host + '</strong></div>',
+				'<div class="row"><span class="muted">Port</span><strong>' + options.port + '</strong></div>',
+				'<div class="row"><span class="muted">Storage</span><strong><code>' + options.storagePath + '</code></strong></div>',
+				'<div class="row"><span class="muted">Last activity</span><strong>' + (summary.lastActivityAt || '-') + '</strong></div>',
+			].join('');
+
+			const rebuildProjectCardDom = (project) => {
+				const wrapper = document.createElement("div");
+				wrapper.innerHTML = renderProjectCard(project).trim();
+				return wrapper.firstElementChild;
+			};
+
+			const rebuildRecentRowDom = (event) => {
+				const tbody = document.createElement("tbody");
+				tbody.innerHTML = buildRecentRowMarkup(event).trim();
+				return tbody.firstElementChild;
+			};
+
+			const updateLiveData = (payload) => {
+				const nextSummary = payload.summary || {};
+				const nextOptions = payload.options || {};
+				metricsGrid.innerHTML = renderMetricsMarkup(nextSummary);
+				statusCard.innerHTML = renderStatusCardMarkup(nextSummary, nextOptions);
+				apiKeysPanel.innerHTML = renderApiKeyRows(nextSummary);
+
+				const recentBody = document.getElementById("recent-events-body");
+				recentBody.innerHTML = nextSummary.recentEvents?.length
+					? ""
+					: '<tr><td colspan="6" class="empty">No recent activity yet.</td></tr>';
+				const nextRows = nextSummary.recentEvents?.length
+					? nextSummary.recentEvents.map(rebuildRecentRowDom)
+					: [];
+				for (const row of nextRows) recentBody.appendChild(row);
+
+				const projectsList = document.getElementById("projects-list");
+				projectsList.innerHTML = "";
+				const nextCards = nextSummary.projects?.length
+					? nextSummary.projects.map(rebuildProjectCardDom)
+					: [];
+				if (nextCards.length === 0) {
+					projectsList.innerHTML = '<section class="card"><p class="muted">No Morph stats recorded yet.</p></section>';
+				} else {
+					for (const card of nextCards) projectsList.appendChild(card);
+				}
+
+				snapshotNode.textContent = JSON.stringify(payload).replace(/</g, "\\u003c");
+				controlWrappers.length = 0;
+				controlWrappers.push(...Array.from(document.querySelectorAll(".control")));
+				projectCards.length = 0;
+				projectCards.push(...Array.from(document.querySelectorAll(".project-card")));
+				recentRows.length = 0;
+				recentRows.push(...Array.from(document.querySelectorAll("#recent-events-body tr[data-search]")));
+				applyFilters();
+			};
+
+			const refreshPage = async () => {
+				if (!canAutoRefresh() || state.refreshInFlight) return;
+				state.refreshInFlight = true;
+				try {
+					const response = await fetch(window.location.href, {
+						cache: "no-store",
+						headers: { "X-Morph-Stats-Refresh": "1" },
+					});
+					if (!response.ok) return;
+					const html = await response.text();
+					const doc = new DOMParser().parseFromString(html, "text/html");
+					const nextSnapshot = doc.getElementById("stats-snapshot");
+					if (!nextSnapshot?.textContent) return;
+					const payload = JSON.parse(nextSnapshot.textContent);
+					updateLiveData(payload);
+				} catch {
+					// Ignore transient refresh failures and keep the current view stable.
+				} finally {
+					state.refreshInFlight = false;
+				}
+			};
+
 			for (const element of [searchInput, projectFilter, toolFilter, statusFilter, keyFilter, recentPageSize, projectsPageSize, recentSort, projectsSort]) {
 				element.addEventListener("input", resetPagesAndApply);
 				element.addEventListener("change", resetPagesAndApply);
@@ -1014,6 +1126,7 @@ export function renderStatsDashboard(summary, options) {
 				applyFilters();
 			});
 
+			window.setInterval(refreshPage, state.autoRefreshMs);
 			applyFilters();
 		})();
 	</script>
