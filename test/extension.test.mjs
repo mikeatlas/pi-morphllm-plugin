@@ -1060,6 +1060,48 @@ test("stats dashboard port collision is non-fatal and morph_stats reports unavai
 	}
 });
 
+test("stats dashboard port collision reuses an existing dashboard when the token matches", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwdA = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-a-"));
+	const tempCwdB = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-b-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	const port = await reserveTestPort();
+	try {
+		process.chdir(tempCwdA);
+		await writeFile(
+			path.join(tempCwdA, "morph.config.json"),
+			`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "shared-token", autoOpen: false, storagePath: "./stats-a.jsonl", port } }, null, 2)}\n`,
+			"utf8",
+		);
+		const extensionA = await loadExtension();
+		const piA = createFakePi();
+		await extensionA(piA);
+
+		process.chdir(tempCwdB);
+		await writeFile(
+			path.join(tempCwdB, "morph.config.json"),
+			`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "shared-token", autoOpen: false, storagePath: "./stats-b.jsonl", port } }, null, 2)}\n`,
+			"utf8",
+		);
+		const extensionB = await loadExtension();
+		const piB = createFakePi();
+		await extensionB(piB);
+		const result = await piB.commands.get("morph_stats").handler("", { hasUI: false, ui: { notify() {} } });
+		assert.match(result.content[0].text, /http:\/\/127\.0\.0\.1:/);
+		assert.match(result.content[0].text, /\?token=shared-token/);
+		assert.doesNotMatch(result.content[0].text, /Status: unavailable/);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwdA, { recursive: true, force: true });
+		await rm(tempCwdB, { recursive: true, force: true });
+	}
+});
+
 test("stats dashboard stays up until the last session shuts down", async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));

@@ -110,6 +110,31 @@ async function tryOpenUrl(url) {
 	});
 }
 
+async function probeExistingStatsDashboard(statsConfig) {
+	const baseUrl = `http://${statsConfig.host}:${statsConfig.port}`;
+	const snapshotUrl = `${baseUrl}/snapshot?token=${encodeURIComponent(statsConfig.token)}`;
+	try {
+		const response = await fetch(snapshotUrl, {
+			headers: { Accept: "application/json" },
+		});
+		if (!response.ok) {
+			return null;
+		}
+		const payload = await response.json();
+		if (!payload || typeof payload !== "object" || !payload.summary || !payload.options) {
+			return null;
+		}
+		return {
+			server: null,
+			url: `${baseUrl}/?token=${encodeURIComponent(statsConfig.token)}`,
+			close: async () => {},
+			external: true,
+		};
+	} catch {
+		return null;
+	}
+}
+
 function createRotatingMorphClient(ClientClass, buildOptions, selectApiKey) {
 	return new Proxy(
 		{},
@@ -1239,6 +1264,15 @@ export default async function morphExtension(pi) {
 				statsServerError = null;
 				return statsServer;
 			} catch (error) {
+				const detail = error instanceof Error ? error.message : String(error);
+				if (detail.includes("EADDRINUSE")) {
+					const attachedServer = await probeExistingStatsDashboard(statsConfig);
+					if (attachedServer) {
+						statsServer = attachedServer;
+						statsServerError = null;
+						return statsServer;
+					}
+				}
 				setStatsServerError(error);
 				return null;
 			} finally {
