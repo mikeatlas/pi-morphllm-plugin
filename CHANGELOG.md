@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-05-04
+
+### Changed
+- Added an auto-run Morph stats dashboard with token-gated access, JSONL storage, 30-day retention, project-first grouping, and `/morph_stats` registration only when the dashboard is enabled.
+- Improved the dashboard UX with browser auto-open, denser controls, active-state styling, search, filters, sorting, pagination, favicon support, and low-flicker live refresh.
+- Hardened stats storage and dashboard lifecycle for multi-session and multi-process use, including stale-lock recovery, non-blocking startup cleanup, restart after zero active sessions, and reuse of an already-running dashboard when the configured token matches.
+- Optimized live polling by adding a lightweight `/snapshot` JSON endpoint instead of refetching and reparsing the full HTML page during refresh.
+- Bumped the package and internal plugin version to `0.1.9`.
+
+## [0.1.8] - 2026-05-03
+
+### Changed
+- Made global `~/.pi/agent/AGENTS.md` prompt insertion respect runtime config so it only runs when FastApply is enabled and `routing.editMode` is `force`.
+- Made AGENTS prompt insertion best-effort so write failures no longer break Morph extension startup.
+- Added test coverage for config-aware AGENTS prompt insertion behavior.
+- Bumped the package and internal plugin version to `0.1.8`.
+
 ## [0.1.7] - 2026-05-03
 
 ### Changed

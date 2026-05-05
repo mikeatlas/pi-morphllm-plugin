@@ -40,7 +40,7 @@ import {
 	normalizeCodeEditInput,
 } from "./utils.js";
 
-const PLUGIN_VERSION = "0.1.8";
+const PLUGIN_VERSION = "0.1.9";
 
 function createApiKeySelector(config) {
 	const apiKeys = config.apiKeys || [];
