@@ -753,7 +753,13 @@ function buildWarpGrepGithubTool(config, clients) {
 	};
 }
 
-function trimMessagesForCompaction(messages, preserveRecent) {
+export function trimMessagesForCompaction(messages, preserveRecent) {
+	if (preserveRecent <= 0) {
+		return {
+			older: [...messages],
+			recent: [],
+		};
+	}
 	if (messages.length <= preserveRecent) return null;
 	return {
 		older: messages.slice(0, -preserveRecent),
@@ -1431,8 +1437,21 @@ export default async function morphExtension(pi) {
 				compaction: result.compaction,
 			};
 		} catch (error) {
+			const message = error?.message || String(error);
 			forceMorphCompactRef.value = false;
 			strictMorphCompactRef.value = false;
+			if (
+				forceMorphCompact &&
+				(
+					message === "There are no older messages available to compact after preserving recent context." ||
+					message === "There is no serializable message content available for Morph compaction."
+				)
+			) {
+				if (ctx.hasUI) {
+					ctx.ui.notify(`Morph compact skipped: ${message}`, "warning");
+				}
+				return;
+			}
 			throw error;
 		}
 	});

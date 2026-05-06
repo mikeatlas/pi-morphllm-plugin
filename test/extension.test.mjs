@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { buildStatsEvent, cleanupExpiredStats } from "../extensions/morph/stats.js";
+import {
+	buildStatsEvent,
+	cleanupExpiredStats,
+	summarizeStats,
+} from "../extensions/morph/stats.js";
+import { trimMessagesForCompaction } from "../extensions/morph/index.js";
 import path from "node:path";
 import os from "node:os";
 import test from "node:test";
@@ -754,6 +759,17 @@ test("morph-compact requires Morph compaction instead of silently falling back",
 	);
 });
 
+test("trimMessagesForCompaction returns all messages as older when compactPreserveRecent is 0", () => {
+	const messages = [
+		{ role: "user", content: [{ type: "text", text: "first message" }] },
+		{ role: "assistant", content: [{ type: "text", text: "second message" }] },
+	];
+
+	const split = trimMessagesForCompaction(messages, 0);
+	assert.deepEqual(split?.older, messages);
+	assert.deepEqual(split?.recent, []);
+});
+
 test("morph-compact always forces Morph when auto compaction is disabled", async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
@@ -1016,6 +1032,26 @@ test("morph_stats command returns text in non-UI mode", async () => {
 		await rm(tempHome, { recursive: true, force: true });
 		await rm(tempCwd, { recursive: true, force: true });
 	}
+});
+
+test("summarizeStats keeps full recent event history in descending order", () => {
+	const base = Date.parse("2026-05-05T12:00:00.000Z");
+	const events = Array.from({ length: 25 }, (_, index) => ({
+		ts: new Date(base + index * 1000).toISOString(),
+		kind: "tool",
+		tool: "morph_fastapply",
+		status: index % 2 === 0 ? "ok" : "error",
+		project: "demo-project",
+		root: "/tmp/demo-project",
+		file: `src/file-${index}.ts`,
+		folder: "src",
+		apiKeyId: "...1234567890",
+	}));
+
+	const summary = summarizeStats(events);
+	assert.equal(summary.recentEvents.length, 25);
+	assert.equal(summary.recentEvents[0].file, "src/file-24.ts");
+	assert.equal(summary.recentEvents.at(-1).file, "src/file-0.ts");
 });
 
 test("stats dashboard port collision is non-fatal and morph_stats reports unavailable status", async () => {

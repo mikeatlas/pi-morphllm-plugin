@@ -15,6 +15,7 @@ const statsFileQueues = new Map();
 const STATS_LOCK_RETRY_MS = 25;
 const STATS_LOCK_TIMEOUT_MS = 5000;
 const STATS_STALE_LOCK_MS = 30000;
+const SERVER_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 function escapeHtml(value) {
 	return String(value ?? "")
@@ -29,7 +30,7 @@ function formatNumber(value) {
 	return new Intl.NumberFormat("en-US").format(Number(value || 0));
 }
 
-function formatDateTime(value) {
+function formatDateTime(value, timeZone = SERVER_TIME_ZONE) {
 	if (!value) return "-";
 	const date = value instanceof Date ? value : new Date(value);
 	if (Number.isNaN(date.getTime())) return "-";
@@ -39,6 +40,8 @@ function formatDateTime(value) {
 		day: "2-digit",
 		hour: "2-digit",
 		minute: "2-digit",
+		timeZone,
+		timeZoneName: "short",
 	}).format(date);
 }
 
@@ -54,6 +57,20 @@ function formatRelativeTime(value) {
 	if (Math.abs(diffHours) < 24) return `${diffHours}h ago`;
 	const diffDays = Math.round(diffHours / 24);
 	return `${diffDays}d ago`;
+}
+
+function formatHumanTime(value, options = {}) {
+	if (!value) return "-";
+	const date = value instanceof Date ? value : new Date(value);
+	if (Number.isNaN(date.getTime())) return "-";
+	const maxRelativeHours = Number.isFinite(options.maxRelativeHours)
+		? Number(options.maxRelativeHours)
+		: 24;
+	const diffMs = Math.abs(Date.now() - date.getTime());
+	if (diffMs < maxRelativeHours * 60 * 60 * 1000) {
+		return formatRelativeTime(date);
+	}
+	return formatDateTime(date, options.timeZone || SERVER_TIME_ZONE);
 }
 
 function suffixKey(apiKey) {
@@ -339,6 +356,7 @@ export function summarizeStats(events) {
 	const projectMap = new Map();
 	const apiKeyMap = new Map();
 	const seenFiles = new Set();
+	const activityMap = new Map();
 
 	for (const event of events) {
 		summary.totalCalls += 1;
@@ -411,6 +429,7 @@ export function summarizeStats(events) {
 		}
 	}
 
+	const sortedEvents = [...events].sort((a, b) => new Date(b.ts) - new Date(a.ts));
 	summary.totalEditedFiles = seenFiles.size;
 	summary.projects = [...projectMap.values()]
 		.map((project) => ({
@@ -421,9 +440,7 @@ export function summarizeStats(events) {
 		}))
 		.sort((a, b) => new Date(b.lastActivityAt || 0) - new Date(a.lastActivityAt || 0));
 	summary.apiKeys = [...apiKeyMap.values()].sort((a, b) => b.hits - a.hits);
-	summary.recentEvents = [...events]
-		.sort((a, b) => new Date(b.ts) - new Date(a.ts))
-		.slice(0, 20);
+	summary.recentEvents = sortedEvents;
 	return summary;
 }
 
@@ -437,7 +454,7 @@ function renderProjectCard(project) {
 						<td><code>${escapeHtml(file.folder)}</code></td>
 						<td>${formatNumber(file.editCount)}</td>
 						<td>${escapeHtml(file.lastStatus)}</td>
-						<td>${escapeHtml(formatDateTime(file.lastTouchedAt))}</td>
+						<td title="${escapeHtml(formatDateTime(file.lastTouchedAt))}">${escapeHtml(formatHumanTime(file.lastTouchedAt))}</td>
 					</tr>`,
 				)
 				.join("")
@@ -459,6 +476,9 @@ function renderProjectCard(project) {
 		data-project="${escapeHtml(project.project || "")}" 
 		data-search="${escapeHtml(searchBlob)}"
 		data-statuses="${escapeHtml(statuses)}"
+		data-total-calls="${escapeHtml(String(project.totalCalls || 0))}"
+		data-file-count="${escapeHtml(String(project.files.length || 0))}"
+		data-last-activity-ts="${escapeHtml(project.lastActivityAt || "")}" 
 	>
 		<div class="card-head">
 			<div>
@@ -470,7 +490,7 @@ function renderProjectCard(project) {
 				<div class="mini-stat"><span>Calls</span><strong>${formatNumber(project.totalCalls)}</strong></div>
 				<div class="mini-stat"><span>Files</span><strong>${formatNumber(project.files.length)}</strong></div>
 				<div class="mini-stat"><span>Saved</span><strong>${formatNumber(project.compactSavingsChars)}</strong></div>
-				<div class="mini-stat"><span>Last</span><strong>${escapeHtml(formatRelativeTime(project.lastActivityAt))}</strong></div>
+				<div class="mini-stat"><span>Last</span><strong>${escapeHtml(formatHumanTime(project.lastActivityAt))}</strong></div>
 			</div>
 		</div>
 		<div class="table-wrap">
@@ -485,8 +505,8 @@ function renderProjectCard(project) {
 }
 
 function renderApiKeyRows(summary) {
-	if (summary.apiKeys.length <= 1) {
-		return `<p class="muted">API key rotation stats appear when multiple keys are configured and used.</p>`;
+	if (summary.apiKeys.length === 0) {
+		return `<p class="muted">No API key usage recorded yet.</p>`;
 	}
 	return `
 		<div class="table-wrap">
@@ -494,11 +514,17 @@ function renderApiKeyRows(summary) {
 				<thead>
 					<tr><th>Key suffix</th><th>Hits</th><th>OK</th><th>Fail</th><th>Last used</th></tr>
 				</thead>
-				<tbody>
+				<tbody id="api-keys-body">
 					${summary.apiKeys
 						.map(
 							(item) => `
-							<tr>
+							<tr
+								data-key="${escapeHtml(item.apiKeyId)}"
+								data-hits="${escapeHtml(String(item.hits || 0))}"
+								data-ok="${escapeHtml(String(item.successCount || 0))}"
+								data-fail="${escapeHtml(String(item.failureCount || 0))}"
+								data-last-used-ts="${escapeHtml(item.lastUsedAt || "")}" 
+							>
 								<td><code>${escapeHtml(item.apiKeyId)}</code></td>
 								<td>${formatNumber(item.hits)}</td>
 								<td>${formatNumber(item.successCount)}</td>
@@ -537,6 +563,7 @@ function buildRecentRowMarkup(event) {
 			data-project="${escapeHtml(event.project || "")}" 
 			data-key="${escapeHtml(event.apiKeyId || "")}" 
 			data-search="${escapeHtml(searchBlob)}"
+			data-ts="${escapeHtml(event.ts || "")}" 
 		>
 			<td>${escapeHtml(formatDateTime(event.ts))}</td>
 			<td><code>${escapeHtml(event.tool)}</code></td>
@@ -559,6 +586,7 @@ function renderSummarySnapshot(summary, options) {
 }
 
 export function renderStatsDashboard(summary, options) {
+	const serverTimeZone = options.timeZone || SERVER_TIME_ZONE;
 	const projectCards = summary.projects.length
 		? summary.projects.map(renderProjectCard).join("\n")
 		: `<section class="card"><p class="muted">No Morph stats recorded yet.</p></section>`;
@@ -700,6 +728,7 @@ export function renderStatsDashboard(summary, options) {
 		.summary-pill span { display:block; color:var(--fg-muted); font-size:11px; letter-spacing:.14em; text-transform:uppercase; }
 		.summary-pill strong { display:block; margin-top:8px; color:var(--fg); font-size:14px; font-weight:500; }
 		.section-shell { display:grid; gap:16px; }
+		#projects-list { display:grid; gap:14px; }
 		.pagination-bar { display:flex; justify-content:space-between; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px; }
 		.pagination-group { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 		.pagination-label { color:var(--fg-muted); font-size:12px; }
@@ -735,7 +764,8 @@ export function renderStatsDashboard(summary, options) {
 				<div class="row"><span class="muted">Host</span><strong>${escapeHtml(options.host)}</strong></div>
 				<div class="row"><span class="muted">Port</span><strong>${escapeHtml(String(options.port))}</strong></div>
 				<div class="row"><span class="muted">Storage</span><strong><code>${escapeHtml(options.storagePath)}</code></strong></div>
-				<div class="row"><span class="muted">Last activity</span><strong>${escapeHtml(formatRelativeTime(summary.lastActivityAt))}</strong></div>
+				<div class="row"><span class="muted">Last activity</span><strong title="${escapeHtml(formatDateTime(summary.lastActivityAt, serverTimeZone))}">${escapeHtml(formatHumanTime(summary.lastActivityAt, { timeZone: serverTimeZone }))}</strong></div>
+				<div class="row"><span class="muted">Timezone</span><strong>${escapeHtml(serverTimeZone)}</strong></div>
 			</div>
 		</div>
 	</section>
@@ -850,12 +880,28 @@ export function renderStatsDashboard(summary, options) {
 					</div>
 				</div>
 				<div id="api-keys-panel">${renderApiKeyRows(summary)}</div>
+				<div class="pagination-bar">
+					<div class="pagination-group">
+						<span class="pagination-label">API keys per page</span>
+						<select id="api-keys-page-size" class="pagination-select">
+							<option value="5">5</option>
+							<option value="10" selected>10</option>
+							<option value="20">20</option>
+							<option value="50">50</option>
+						</select>
+					</div>
+					<div class="pagination-group">
+						<button class="pagination-button" id="api-keys-prev" type="button">Prev</button>
+						<span class="pagination-label" id="api-keys-page-info">Page 1 / 1</span>
+						<button class="pagination-button" id="api-keys-next" type="button">Next</button>
+					</div>
+				</div>
 			</section>
 			<section class="card">
 				<div class="card-head">
 					<div>
-						<p class="eyebrow">Recent activity</p>
-						<h2>Recent Morph calls across <em>projects</em>.</h2>
+						<p class="eyebrow">Recent stream</p>
+						<h2>The latest <em>Morph</em> calls across projects.</h2>
 					</div>
 				</div>
 				<div class="table-wrap">
@@ -888,8 +934,8 @@ export function renderStatsDashboard(summary, options) {
 						<span class="pagination-label">Project cards per page</span>
 						<select id="projects-page-size" class="pagination-select">
 							<option value="3">3</option>
-							<option value="5" selected>5</option>
-							<option value="10">10</option>
+							<option value="5">5</option>
+							<option value="10" selected>10</option>
 							<option value="20">20</option>
 						</select>
 					</div>
@@ -911,6 +957,8 @@ export function renderStatsDashboard(summary, options) {
 	<script id="stats-snapshot" type="application/json">${renderSummarySnapshot(summary, options)}</script>
 	<script>
 		(() => {
+			const snapshot = JSON.parse(document.getElementById("stats-snapshot").textContent);
+			let activeTimeZone = (snapshot.options && snapshot.options.timeZone) || ${JSON.stringify(SERVER_TIME_ZONE)};
 			const searchInput = document.getElementById("stats-search");
 			const projectFilter = document.getElementById("stats-project-filter");
 			const toolFilter = document.getElementById("stats-tool-filter");
@@ -934,11 +982,16 @@ export function renderStatsDashboard(summary, options) {
 			const projectsNext = document.getElementById("projects-next");
 			const projectsPageInfo = document.getElementById("projects-page-info");
 			const projectsSort = document.getElementById("projects-sort");
+			const apiKeysPageSize = document.getElementById("api-keys-page-size");
+			const apiKeysPrev = document.getElementById("api-keys-prev");
+			const apiKeysNext = document.getElementById("api-keys-next");
+			const apiKeysPageInfo = document.getElementById("api-keys-page-info");
 
 			const state = {
 				recentPage: 1,
 				projectsPage: 1,
-				autoRefreshMs: 10000,
+				apiKeysPage: 1,
+				autoRefreshMs: 3000,
 				refreshInFlight: false,
 			};
 
@@ -948,17 +1001,19 @@ export function renderStatsDashboard(summary, options) {
 			const apiKeysPanel = document.getElementById("api-keys-panel");
 			const refreshUrl = new URL(window.location.href);
 			refreshUrl.pathname = "/snapshot";
+			const apiKeyRows = () => Array.from(document.querySelectorAll("#api-keys-body tr[data-key]"));
 
 			const normalize = (value) => String(value || "").trim().toLowerCase();
 
 			const paginate = (items, page, pageSize) => {
-				const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
-				const safePage = Math.min(page, totalPages);
-				const start = (safePage - 1) * pageSize;
+				const safeSize = Math.max(1, Number(pageSize) || 1);
+				const totalPages = Math.max(1, Math.ceil(items.length / safeSize));
+				const safePage = Math.min(Math.max(1, page), totalPages);
+				const start = (safePage - 1) * safeSize;
 				return {
 					page: safePage,
 					totalPages,
-					visibleSet: new Set(items.slice(start, start + pageSize)),
+					visibleSet: new Set(items.slice(start, start + safeSize)),
 				};
 			};
 
@@ -970,25 +1025,17 @@ export function renderStatsDashboard(summary, options) {
 				const sorted = [...items];
 				switch (projectsSort.value) {
 					case "calls-desc":
-						sorted.sort((a, b) => compareNumber(b.querySelector(".mini-stat strong")?.textContent, a.querySelector(".mini-stat strong")?.textContent));
+						sorted.sort((a, b) => compareNumber(b.dataset.totalCalls, a.dataset.totalCalls));
 						break;
 					case "files-desc":
-						sorted.sort((a, b) => {
-							const aValue = a.querySelectorAll(".mini-stat strong")[1]?.textContent;
-							const bValue = b.querySelectorAll(".mini-stat strong")[1]?.textContent;
-							return compareNumber(bValue, aValue);
-						});
+						sorted.sort((a, b) => compareNumber(b.dataset.fileCount, a.dataset.fileCount));
 						break;
 					case "name-asc":
 						sorted.sort((a, b) => compareText(a.dataset.project, b.dataset.project));
 						break;
 					case "last-activity-desc":
 					default:
-						sorted.sort((a, b) => {
-							const aText = a.querySelectorAll(".mini-stat strong")[3]?.textContent || "";
-							const bText = b.querySelectorAll(".mini-stat strong")[3]?.textContent || "";
-							return compareText(aText, bText);
-						});
+						sorted.sort((a, b) => compareTime(b.dataset.lastActivityTs, a.dataset.lastActivityTs));
 						break;
 				}
 				return sorted;
@@ -998,7 +1045,7 @@ export function renderStatsDashboard(summary, options) {
 				const sorted = [...items];
 				switch (recentSort.value) {
 					case "time-asc":
-						sorted.sort((a, b) => compareTime(a.children[0]?.textContent, b.children[0]?.textContent));
+						sorted.sort((a, b) => compareTime(a.dataset.ts, b.dataset.ts));
 						break;
 					case "tool-asc":
 						sorted.sort((a, b) => compareText(a.dataset.tool, b.dataset.tool));
@@ -1011,9 +1058,15 @@ export function renderStatsDashboard(summary, options) {
 						break;
 					case "time-desc":
 					default:
-						sorted.sort((a, b) => compareTime(b.children[0]?.textContent, a.children[0]?.textContent));
+						sorted.sort((a, b) => compareTime(b.dataset.ts, a.dataset.ts));
 						break;
 				}
+				return sorted;
+			};
+
+			const sortApiKeyRows = (items) => {
+				const sorted = [...items];
+				sorted.sort((a, b) => compareNumber(b.dataset.hits, a.dataset.hits));
 				return sorted;
 			};
 
@@ -1069,7 +1122,7 @@ export function renderStatsDashboard(summary, options) {
 				recentNext.disabled = recentPaging.page >= recentPaging.totalPages;
 
 				const sortedProjects = sortProjects(matchingProjects);
-				const projectPaging = paginate(sortedProjects, state.projectsPage, Number(projectsPageSize.value || 5));
+				const projectPaging = paginate(sortedProjects, state.projectsPage, Number(projectsPageSize.value || 10));
 				state.projectsPage = projectPaging.page;
 				for (const card of projectCards) {
 					const visible = projectPaging.visibleSet.has(card);
@@ -1083,12 +1136,30 @@ export function renderStatsDashboard(summary, options) {
 				projectsPrev.disabled = projectPaging.page <= 1;
 				projectsNext.disabled = projectPaging.page >= projectPaging.totalPages;
 
+				const allApiKeyRows = apiKeyRows();
+				const sortedApiKeys = sortApiKeyRows(allApiKeyRows);
+				const apiKeyPaging = paginate(sortedApiKeys, state.apiKeysPage, Number(apiKeysPageSize.value || 10));
+				state.apiKeysPage = apiKeyPaging.page;
+				for (const row of allApiKeyRows) {
+					const visible = apiKeyPaging.visibleSet.has(row);
+					row.classList.toggle("hidden", !visible);
+				}
+				const apiKeysBody = document.getElementById("api-keys-body");
+				if (apiKeysBody) {
+					for (const row of sortedApiKeys) {
+						apiKeysBody.appendChild(row);
+					}
+				}
+				apiKeysPageInfo.textContent = "Page " + apiKeyPaging.page + " / " + apiKeyPaging.totalPages;
+				apiKeysPrev.disabled = apiKeyPaging.page <= 1;
+				apiKeysNext.disabled = apiKeyPaging.page >= apiKeyPaging.totalPages;
+
 				const scopeParts = [];
 				if (project) scopeParts.push("project " + project);
 				if (tool) scopeParts.push("tool " + tool);
 				if (status) scopeParts.push("status " + status);
 				if (key) scopeParts.push("key " + key);
-				if (search) scopeParts.push("query \"" + search + "\"");
+				if (search) scopeParts.push('query "' + search + '"');
 				const activeControlCount = [search, project, tool, status, key, recentSort.selectedIndex > 0 ? recentSort.value : "", projectsSort.selectedIndex > 0 ? projectsSort.value : ""].filter(Boolean).length;
 				const scopeText = scopeParts.length ? scopeParts.join(" / ") : "All activity";
 				const modePrefix = activeControlCount > 0 ? activeControlCount + " active control" + (activeControlCount === 1 ? "" : "s") : "Live filtering";
@@ -1106,6 +1177,7 @@ export function renderStatsDashboard(summary, options) {
 			const resetPagesAndApply = () => {
 				state.recentPage = 1;
 				state.projectsPage = 1;
+				state.apiKeysPage = 1;
 				applyFilters();
 			};
 
@@ -1127,8 +1199,25 @@ export function renderStatsDashboard(summary, options) {
 				'<div class="row"><span class="muted">Host</span><strong>' + options.host + '</strong></div>',
 				'<div class="row"><span class="muted">Port</span><strong>' + options.port + '</strong></div>',
 				'<div class="row"><span class="muted">Storage</span><strong><code>' + options.storagePath + '</code></strong></div>',
-				'<div class="row"><span class="muted">Last activity</span><strong>' + (summary.lastActivityAt || '-') + '</strong></div>',
+				'<div class="row"><span class="muted">Last activity</span><strong title="' + escapeHtml(formatDateTime(summary.lastActivityAt, activeTimeZone)) + '">' + escapeHtml(formatHumanTime(summary.lastActivityAt, { timeZone: activeTimeZone })) + '</strong></div>',
+				'<div class="row"><span class="muted">Timezone</span><strong>' + escapeHtml(options.timeZone || activeTimeZone) + '</strong></div>',
 			].join('');
+
+			const updateSelectOptions = (select, values, fallbackLabel) => {
+				if (!select) return;
+				const previousValue = select.value;
+				const uniqueValues = Array.from(new Set((values || []).filter(Boolean))).sort((a, b) => String(a).localeCompare(String(b)));
+				select.innerHTML = '<option value="">' + fallbackLabel + '</option>' + uniqueValues
+					.map((value) => '<option value="' + escapeHtml(value) + '">' + escapeHtml(value) + '</option>')
+					.join('');
+				select.value = uniqueValues.includes(previousValue) ? previousValue : '';
+			};
+
+			const refreshFilterOptions = (summary) => {
+				updateSelectOptions(projectFilter, (summary.projects || []).map((project) => project.project), 'All projects');
+				updateSelectOptions(toolFilter, (summary.recentEvents || []).map((event) => event.tool), 'All tools');
+				updateSelectOptions(keyFilter, (summary.apiKeys || []).map((item) => item.apiKeyId), 'All keys');
+			};
 
 			const rebuildProjectCardDom = (project) => {
 				const wrapper = document.createElement("div");
@@ -1145,9 +1234,11 @@ export function renderStatsDashboard(summary, options) {
 			const updateLiveData = (payload) => {
 				const nextSummary = payload.summary || {};
 				const nextOptions = payload.options || {};
+				activeTimeZone = nextOptions.timeZone || activeTimeZone;
 				metricsGrid.innerHTML = renderMetricsMarkup(nextSummary);
 				statusCard.innerHTML = renderStatusCardMarkup(nextSummary, nextOptions);
 				apiKeysPanel.innerHTML = renderApiKeyRows(nextSummary);
+				refreshFilterOptions(nextSummary);
 
 				const recentBody = document.getElementById("recent-events-body");
 				recentBody.innerHTML = nextSummary.recentEvents?.length
@@ -1183,9 +1274,11 @@ export function renderStatsDashboard(summary, options) {
 				if (!canAutoRefresh() || state.refreshInFlight) return;
 				state.refreshInFlight = true;
 				try {
-					const response = await fetch(refreshUrl.toString(), {
+					const requestUrl = new URL(refreshUrl.toString());
+					requestUrl.searchParams.set("_ts", String(Date.now()));
+					const response = await fetch(requestUrl.toString(), {
 						cache: "no-store",
-						headers: { "Accept": "application/json" },
+						headers: { "Accept": "application/json", "Cache-Control": "no-cache" },
 					});
 					if (!response.ok) return;
 					const payload = await response.json();
@@ -1198,7 +1291,7 @@ export function renderStatsDashboard(summary, options) {
 				}
 			};
 
-			for (const element of [searchInput, projectFilter, toolFilter, statusFilter, keyFilter, recentPageSize, projectsPageSize, recentSort, projectsSort]) {
+			for (const element of [searchInput, projectFilter, toolFilter, statusFilter, keyFilter, recentPageSize, projectsPageSize, recentSort, projectsSort, apiKeysPageSize]) {
 				element.addEventListener("input", resetPagesAndApply);
 				element.addEventListener("change", resetPagesAndApply);
 			}
@@ -1217,6 +1310,14 @@ export function renderStatsDashboard(summary, options) {
 			});
 			projectsNext.addEventListener("click", () => {
 				state.projectsPage += 1;
+				applyFilters();
+			});
+			apiKeysPrev.addEventListener("click", () => {
+				state.apiKeysPage = Math.max(1, state.apiKeysPage - 1);
+				applyFilters();
+			});
+			apiKeysNext.addEventListener("click", () => {
+				state.apiKeysPage += 1;
 				applyFilters();
 			});
 
