@@ -937,29 +937,43 @@ test("force search modes keep native search tools available", async () => {
 });
 
 test("morph_selftest reports skipped checks without API key", async () => {
-	const extension = await loadExtension();
-	const pi = createFakePi();
-	await extension(pi);
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
 
-	const command = pi.commands.get("morph_selftest");
-	assert.ok(command);
+		const command = pi.commands.get("morph_selftest");
+		assert.ok(command);
 
-	const notifications = [];
-	await command.handler("", {
-		hasUI: true,
-		ui: {
-			notify(message, level) {
-				notifications.push({ message, level });
+		const notifications = [];
+		await command.handler("", {
+			hasUI: true,
+			ui: {
+				notify(message, level) {
+					notifications.push({ message, level });
+				},
 			},
-		},
-	});
+		});
 
-	assert.equal(notifications[0].message, "Running Morph self-test...");
-	assert.match(notifications[1].message, /API probe: skipped \(missing API key\)/);
-	assert.match(notifications[1].message, /FastApply: skipped \(Morph client unavailable\)/);
-	assert.match(notifications[1].message, /WarpGrep local: skipped \(WarpGrep client unavailable\)/);
-	assert.match(notifications[1].message, /WarpGrep GitHub: skipped \(WarpGrep client unavailable\)/);
-	assert.match(notifications[1].message, /Compact: skipped \(Compact client unavailable\)/);
+		assert.equal(notifications[0].message, "Running Morph self-test...");
+		assert.match(notifications[1].message, /API probe: skipped \(missing API key\)/);
+		assert.match(notifications[1].message, /FastApply: skipped \(Morph client unavailable\)/);
+		assert.match(notifications[1].message, /WarpGrep local: skipped \(WarpGrep client unavailable\)/);
+		assert.match(notifications[1].message, /WarpGrep GitHub: skipped \(WarpGrep client unavailable\)/);
+		assert.match(notifications[1].message, /Compact: skipped \(Compact client unavailable\)/);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
 });
 
 test("morph_stats command reports dashboard URL and summary", async () => {
