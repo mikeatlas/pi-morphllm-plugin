@@ -134,7 +134,7 @@ Example config:
     "storagePath": "~/.pi/agent/morph-stats.jsonl",
     "retentionDays": 30
   },
-  "compactContextThreshold": 0.7,
+  "compactContextThreshold": 0.85,
   "compactPreserveRecent": 1,
   "compactRatio": 0.3,
   "timeoutMs": 30000,
@@ -202,6 +202,7 @@ Invalid routing mode strings automatically fall back to safe defaults:
 - `/morph_stats` appears only when `statsDashboard.enabled` is `true`, and prints the dashboard URL, bind host, port, storage path, quick usage summary, and SSH port-forward hint for localhost binds.
 - `/morph-compact` is explicit and Morph-only: the manual command requires Morph compaction and reports a clear warning when compaction cannot run.
 - Automatic compaction is Morph-first when `autoCompactEnabled` is enabled, then falls back to Pi if Morph cannot produce a result.
+- By default, automatic Morph compaction starts when the session reaches about `85%` of the selected model context window via `compactContextThreshold: 0.85`.
 - When `autoCompactEnabled` is `false`, automatic compaction skips Morph entirely and leaves compaction to Pi.
 
 Example `/morph_status` fields:

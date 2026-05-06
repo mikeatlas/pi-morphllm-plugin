@@ -157,10 +157,11 @@ function buildDefaultJsonConfig() {
 			host: "127.0.0.1",
 			port: DEFAULT_STATS_DASHBOARD_PORT,
 			token: "",
+			autoOpen: true,
 			storagePath: "~/.pi/agent/morph-stats.jsonl",
 			retentionDays: DEFAULT_STATS_RETENTION_DAYS,
 		},
-		compactContextThreshold: 0.7,
+		compactContextThreshold: 0.85,
 		compactPreserveRecent: 1,
 		compactRatio: 0.3,
 		timeoutMs: DEFAULT_TIMEOUT_MS,
@@ -289,6 +290,7 @@ export function getMorphConfig(cwd = process.cwd()) {
 			port: parseNumberValue(statsDashboard.port, DEFAULT_STATS_DASHBOARD_PORT),
 			token:
 				typeof statsDashboard.token === "string" ? statsDashboard.token.trim() : "",
+			autoOpen: parseBoolValue(statsDashboard.autoOpen, true),
 			storagePath: resolveConfigRelativePath(
 				fileConfig.path,
 				statsDashboard.storagePath || "~/.pi/agent/morph-stats.jsonl",
@@ -301,7 +303,7 @@ export function getMorphConfig(cwd = process.cwd()) {
 		},
 		compactContextThreshold: parseNumberValue(
 			json.compactContextThreshold,
-			0.7,
+			0.85,
 		),
 		compactPreserveRecent: parseNumberValue(json.compactPreserveRecent, 1),
 		compactRatio: parseNumberValue(json.compactRatio, 0.3),
