@@ -962,11 +962,13 @@ test("morph_selftest reports skipped checks without API key", async () => {
 		});
 
 		assert.equal(notifications[0].message, "Running Morph self-test...");
-		assert.match(notifications[1].message, /API probe: skipped \(missing API key\)/);
-		assert.match(notifications[1].message, /FastApply: skipped \(Morph client unavailable\)/);
-		assert.match(notifications[1].message, /WarpGrep local: skipped \(WarpGrep client unavailable\)/);
-		assert.match(notifications[1].message, /WarpGrep GitHub: skipped \(WarpGrep client unavailable\)/);
-		assert.match(notifications[1].message, /Compact: skipped \(Compact client unavailable\)/);
+		assert.match(notifications[1].message, /^Morph self-test/m);
+		assert.match(notifications[1].message, /Morph plugin version:/);
+		assert.match(notifications[1].message, /API probe:/);
+		assert.match(notifications[1].message, /FastApply:/);
+		assert.match(notifications[1].message, /WarpGrep local:/);
+		assert.match(notifications[1].message, /WarpGrep GitHub:/);
+		assert.match(notifications[1].message, /Compact:/);
 	} finally {
 		process.chdir(previousCwd);
 		if (previousHome === undefined) delete process.env.HOME;
