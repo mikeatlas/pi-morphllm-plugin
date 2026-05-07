@@ -1,3 +1,7 @@
+---
+description: Specialized skill for morph_glance_test_pr with PR-native browser verification, task formulation, and result interpretation guidance.
+---
+
 # Morph Glance PR
 
 Specialized skill for `morph_glance_test_pr` — PR-native browser verification with GitHub context and preview deployments.

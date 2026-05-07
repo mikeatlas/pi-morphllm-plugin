@@ -1,3 +1,7 @@
+---
+description: Automatic production site testing with code-aware analysis using warpgrep_codebase_search and morph_browser_test_url for comprehensive validation.
+---
+
 # Morph Production Tester
 
 Automatic production site testing with code-aware analysis using `warpgrep_codebase_search` and `morph_browser_test_url`.
