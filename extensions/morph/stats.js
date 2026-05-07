@@ -112,6 +112,8 @@ function ensureStatsConfig(raw = {}) {
 			Number.isFinite(Number(raw.retentionDays)) && Number(raw.retentionDays) > 0
 				? Number(raw.retentionDays)
 				: DEFAULT_STATS_RETENTION_DAYS,
+		getRuntimeStatus:
+			typeof raw.getRuntimeStatus === "function" ? raw.getRuntimeStatus : null,
 	};
 }
 
@@ -587,6 +589,7 @@ function renderSummarySnapshot(summary, options) {
 
 export function renderStatsDashboard(summary, options) {
 	const serverTimeZone = options.timeZone || SERVER_TIME_ZONE;
+	const proactiveAutoCompact = options.runtimeStatus?.proactiveAutoCompact || "unknown";
 	const projectCards = summary.projects.length
 		? summary.projects.map(renderProjectCard).join("\n")
 		: `<section class="card"><p class="muted">No Morph stats recorded yet.</p></section>`;
@@ -764,6 +767,7 @@ export function renderStatsDashboard(summary, options) {
 				<div class="row"><span class="muted">Host</span><strong>${escapeHtml(options.host)}</strong></div>
 				<div class="row"><span class="muted">Port</span><strong>${escapeHtml(String(options.port))}</strong></div>
 				<div class="row"><span class="muted">Storage</span><strong><code>${escapeHtml(options.storagePath)}</code></strong></div>
+				<div class="row"><span class="muted">Auto compact</span><strong>${escapeHtml(proactiveAutoCompact)}</strong></div>
 				<div class="row"><span class="muted">Last activity</span><strong title="${escapeHtml(formatDateTime(summary.lastActivityAt, serverTimeZone))}">${escapeHtml(formatHumanTime(summary.lastActivityAt, { timeZone: serverTimeZone }))}</strong></div>
 				<div class="row"><span class="muted">Timezone</span><strong>${escapeHtml(serverTimeZone)}</strong></div>
 			</div>
@@ -1199,6 +1203,7 @@ export function renderStatsDashboard(summary, options) {
 				'<div class="row"><span class="muted">Host</span><strong>' + options.host + '</strong></div>',
 				'<div class="row"><span class="muted">Port</span><strong>' + options.port + '</strong></div>',
 				'<div class="row"><span class="muted">Storage</span><strong><code>' + options.storagePath + '</code></strong></div>',
+				'<div class="row"><span class="muted">Auto compact</span><strong>' + escapeHtml((options.runtimeStatus && options.runtimeStatus.proactiveAutoCompact) || 'unknown') + '</strong></div>',
 				'<div class="row"><span class="muted">Last activity</span><strong title="' + escapeHtml(formatDateTime(summary.lastActivityAt, activeTimeZone)) + '">' + escapeHtml(formatHumanTime(summary.lastActivityAt, { timeZone: activeTimeZone })) + '</strong></div>',
 				'<div class="row"><span class="muted">Timezone</span><strong>' + escapeHtml(options.timeZone || activeTimeZone) + '</strong></div>',
 			].join('');
@@ -1345,12 +1350,14 @@ export async function createStatsDashboardServer(config) {
 		}
 		const events = await readStatsEvents(statsConfig.storagePath);
 		const summary = summarizeStats(events);
+		const runtimeStatus = statsConfig.getRuntimeStatus?.() || {};
+		const renderOptions = { ...statsConfig, runtimeStatus };
 		if (url.pathname === "/snapshot") {
 			res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-			res.end(JSON.stringify({ summary, options: statsConfig }));
+			res.end(JSON.stringify({ summary, options: renderOptions }));
 			return;
 		}
-		const html = renderStatsDashboard(summary, statsConfig);
+		const html = renderStatsDashboard(summary, renderOptions);
 		res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 		res.end(html);
 	});

@@ -767,6 +767,132 @@ export function trimMessagesForCompaction(messages, preserveRecent) {
 	};
 }
 
+function getMessagesFromBranchEntries(branchEntries) {
+	return branchEntries
+		.filter((entry) => entry.type === "message")
+		.map((entry) => entry.message);
+}
+
+function getMessagesFromSessionBranch(ctx) {
+	const branch = ctx?.sessionManager?.getBranch?.();
+	if (!Array.isArray(branch)) return [];
+	return getMessagesFromBranchEntries(branch);
+}
+
+function getSessionKey(ctx) {
+	return (
+		ctx?.sessionManager?.getSessionFile?.() ||
+		ctx?.sessionManager?.getLeafId?.() ||
+		ctx?.cwd ||
+		"global"
+	);
+}
+
+function createAutoCompactState() {
+	return {
+		inFlight: false,
+		compactionInProgress: false,
+		scheduled: false,
+		lastAttemptAt: 0,
+		lastCompletionAt: 0,
+		lastSkipAt: 0,
+		lastMeasuredChars: 0,
+		armed: true,
+	};
+}
+
+function finishAutoCompactAttempt(state, outcome = "skip") {
+	state.inFlight = false;
+	state.compactionInProgress = false;
+	if (outcome === "complete") {
+		state.lastCompletionAt = Date.now();
+		state.armed = false;
+		return;
+	}
+	state.lastSkipAt = Date.now();
+}
+
+function queueAutoCompactContinue(pi, ctx, prompt = "continue") {
+	if (ctx?.hasPendingMessages?.()) return false;
+	try {
+		pi.sendUserMessage(prompt, { deliverAs: "followUp", triggerTurn: true });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function scheduleProactiveCompact(pi, state) {
+	if (state.scheduled || state.compactionInProgress || state.inFlight) return false;
+	state.scheduled = true;
+	try {
+		pi.sendUserMessage("/morph-auto-compact-run", {
+			deliverAs: "steer",
+			triggerTurn: true,
+		});
+		return true;
+	} catch {
+		state.scheduled = false;
+		return false;
+	}
+}
+
+function shouldRearmAutoCompact(state, charCount, threshold) {
+	if (state.armed) return true;
+	const rearmThreshold = Math.max(0, Math.floor(threshold * 0.75));
+	if (charCount <= rearmThreshold) {
+		state.armed = true;
+		return true;
+	}
+	return false;
+}
+
+function shouldTriggerProactiveCompact({
+	config,
+	clients,
+	ctx,
+	modelContextTokens,
+	state,
+	forceMorphCompactRef,
+	strictMorphCompactRef,
+	now = Date.now(),
+}) {
+	if (!config.autoCompactEnabled || !config.apiKey || !clients.compact) return false;
+	if (forceMorphCompactRef.value || strictMorphCompactRef.value) return false;
+	if (state.scheduled || state.compactionInProgress || state.inFlight) return false;
+	if (now - state.lastAttemptAt < 5000) return false;
+	if (now - state.lastCompletionAt < 5000) return false;
+	if (now - state.lastSkipAt < 5000) return false;
+
+	const messages = getMessagesFromSessionBranch(ctx);
+	const charThreshold = compactThresholdToChars(config, modelContextTokens);
+	const charCount = estimateCharsFromMessages(messages);
+	state.lastMeasuredChars = charCount;
+	shouldRearmAutoCompact(state, charCount, charThreshold);
+	if (!state.armed || charCount < charThreshold) return false;
+
+	const skipReason = buildMorphCompactionSkipReason(
+		config,
+		clients,
+		messages,
+		modelContextTokens,
+	);
+	if (skipReason) {
+		state.lastSkipAt = now;
+		if (
+			skipReason ===
+				"There are no older messages available to compact after preserving recent context." ||
+			skipReason ===
+				"There is no serializable message content available for Morph compaction."
+		) {
+			state.armed = false;
+		}
+		return false;
+	}
+
+	return true;
+}
+
 function buildMorphCompactionSkipReason(
 	config,
 	clients,
@@ -783,7 +909,7 @@ function buildMorphCompactionSkipReason(
 
 	const charThreshold = compactThresholdToChars(config, modelContextTokens);
 	if (estimateCharsFromMessages(messages) < charThreshold) {
-		return `Conversation is below the Morph compaction threshold (${charThreshold} chars).`;
+		return `Conversation is not long enough to compact yet (needs about ${charThreshold} chars).`;
 	}
 
 	const split = trimMessagesForCompaction(messages, config.compactPreserveRecent);
@@ -812,9 +938,7 @@ async function runMorphCompaction(
 	const force = options.force === true;
 	const strict = options.strict === true;
 
-	const messages = event.branchEntries
-		.filter((entry) => entry.type === "message")
-		.map((entry) => entry.message);
+	const messages = getMessagesFromBranchEntries(event.branchEntries);
 
 	if (!force) {
 		if (!config.autoCompactEnabled || !config.apiKey || !clients.compact) return;
@@ -931,13 +1055,25 @@ function ensureGlobalMorphAgentInstructionSafely(config) {
 	}
 }
 
+function isExpectedMorphCompactionSkip(message) {
+	return typeof message === "string" && (
+		message.startsWith("Conversation is not long enough to compact yet") ||
+		message === "Morph compaction is disabled." ||
+		message === "Morph compact client is unavailable." ||
+		message === "There are no older messages available to compact after preserving recent context." ||
+		message === "There is no serializable message content available for Morph compaction."
+	);
+}
+
 function createMorphCompactHandler(forceMorphCompactRef, strictMorphCompactRef) {
 	return async (_args, ctx) => {
+		forceMorphCompactRef.value = true;
+		strictMorphCompactRef.value = true;
+		let settled = false;
 		try {
-			forceMorphCompactRef.value = true;
-			strictMorphCompactRef.value = true;
-			await ctx.compact({
+			const maybePromise = ctx.compact({
 				onComplete: (result) => {
+					settled = true;
 					forceMorphCompactRef.value = false;
 					strictMorphCompactRef.value = false;
 					if (!ctx.hasUI) return;
@@ -948,13 +1084,26 @@ function createMorphCompactHandler(forceMorphCompactRef, strictMorphCompactRef) 
 					);
 				},
 				onError: (error) => {
+					settled = true;
 					forceMorphCompactRef.value = false;
 					strictMorphCompactRef.value = false;
 					if (!ctx.hasUI) return;
-					ctx.ui.notify(`Morph compact failed: ${error.message}`, "warning");
+					const message = error?.message || "Compaction failed.";
+					ctx.ui.notify(
+						isExpectedMorphCompactionSkip(message)
+							? `Morph compact skipped: ${message}`
+							: `Morph compact failed: ${message}`,
+						"warning",
+					);
 				},
 			});
-			if (ctx.hasUI) {
+			if (maybePromise && typeof maybePromise.then === "function") {
+				await maybePromise;
+			}
+			if (!settled && !ctx.hasUI) {
+				return;
+			}
+			if (ctx.hasUI && !settled) {
 				ctx.ui.notify(
 					"Triggered Morph compaction for the current session.",
 					"info",
@@ -964,8 +1113,11 @@ function createMorphCompactHandler(forceMorphCompactRef, strictMorphCompactRef) 
 			forceMorphCompactRef.value = false;
 			strictMorphCompactRef.value = false;
 			if (ctx.hasUI) {
+				const message = error?.message || "Compaction failed.";
 				ctx.ui.notify(
-					`Morph compact skipped: ${error.message}`,
+					isExpectedMorphCompactionSkip(message)
+						? `Morph compact skipped: ${message}`
+						: `Morph compact failed: ${message}`,
 					"warning",
 				);
 			}
@@ -990,13 +1142,17 @@ function formatApiKeySource(config) {
 	return "none";
 }
 
-function formatMorphFooterStatus(config) {
+function formatMorphFooterStatus(config, proactiveAutoCompactStatus = null) {
 	const keyCount = config.apiKeys?.length || 0;
-	if (keyCount === 1) return "MorphLLM (1 key)";
-	if (keyCount > 1) {
-		return `MorphLLM (${keyCount} keys, ${config.apiKeyStrategy})`;
-	}
-	return "MorphLLM (0 keys)";
+	const base =
+		keyCount === 1
+			? "MorphLLM (1 key)"
+			: keyCount > 1
+				? `MorphLLM (${keyCount} keys, ${config.apiKeyStrategy})`
+				: "MorphLLM (0 keys)";
+	return proactiveAutoCompactStatus
+		? `${base} | auto: ${proactiveAutoCompactStatus}`
+		: base;
 }
 
 function formatMorphProbeError(error) {
@@ -1047,7 +1203,20 @@ async function probeMorphApi(config, clients) {
 	}
 }
 
-function buildStatusLines(config, clients, configFile, apiProbeStatus = "not run") {
+function formatProactiveAutoCompactStatus(state) {
+	if (!state) return "inactive (no active session state)";
+	if (state.compactionInProgress || state.inFlight) return "running";
+	if (!state.armed) return "cooldown / waiting to re-arm";
+	return "armed";
+}
+
+function buildStatusLines(
+	config,
+	clients,
+	configFile,
+	apiProbeStatus = "not run",
+	proactiveAutoCompactStatus = "inactive (no active session state)",
+) {
 	return [
 		`Morph plugin version: ${PLUGIN_VERSION}`,
 		`Morph config: ${config.configPath || configFile.path || "none"}`,
@@ -1061,6 +1230,7 @@ function buildStatusLines(config, clients, configFile, apiProbeStatus = "not run
 		`WarpGrep enabled: ${config.warpgrepEnabled}`,
 		`WarpGrep GitHub enabled: ${config.warpgrepGithubEnabled}`,
 		`Auto Morph compaction enabled: ${config.autoCompactEnabled}`,
+		`Proactive auto compact: ${proactiveAutoCompactStatus}`,
 		`Auto compaction policy: Morph first, Pi fallback`,
 		`Manual /morph-compact policy: Morph required`,
 		`Readonly agents allowed: ${config.allowReadonlyAgents}`,
@@ -1248,11 +1418,43 @@ export default async function morphExtension(pi) {
 	}
 	ensureGlobalMorphAgentInstructionSafely(config);
 	const clients = await createClients(config);
-	const statsConfig = buildStatsDashboardConfig(config.statsDashboard || {});
+	const autoCompactStates = new Map();
+	const getRuntimeStatus = () => {
+		let proactiveAutoCompact = "inactive";
+		for (const state of autoCompactStates.values()) {
+			const status = formatProactiveAutoCompactStatus(state);
+			if (status === "running") {
+				proactiveAutoCompact = status;
+				break;
+			}
+			if (status === "armed") {
+				proactiveAutoCompact = status;
+				continue;
+			}
+			if (
+				status === "cooldown / waiting to re-arm" &&
+				proactiveAutoCompact !== "armed"
+			) {
+				proactiveAutoCompact = status;
+			}
+		}
+		return { proactiveAutoCompact };
+	};
+	const statsConfig = buildStatsDashboardConfig({
+		...(config.statsDashboard || {}),
+		getRuntimeStatus,
+	});
 	let statsServer = null;
 	let statsServerError = null;
 	let activeSessionCount = 0;
 	let statsServerStarting = null;
+	const setMorphFooterStatus = (ctx) => {
+		if (!ctx?.hasUI) return;
+		ctx.ui.setStatus(
+			"morph",
+			formatMorphFooterStatus(config, getRuntimeStatus().proactiveAutoCompact),
+		);
+	};
 	const setStatsServerError = (error) => {
 		const detail = error instanceof Error ? error.message : String(error);
 		statsServerError = `Morph stats dashboard failed to start on ${statsConfig.host}:${statsConfig.port}: ${detail}`;
@@ -1318,8 +1520,9 @@ export default async function morphExtension(pi) {
 		if (statsEnabled && !statsServer) {
 			await ensureStatsServerStarted();
 		}
+		autoCompactStates.set(getSessionKey(ctx), createAutoCompactState());
 		if (ctx.hasUI) {
-			ctx.ui.setStatus("morph", formatMorphFooterStatus(config));
+			setMorphFooterStatus(ctx);
 			if (configFile.created && configFile.path) {
 				ctx.ui.notify(`Created Morph config at ${configFile.path}`, "info");
 			}
@@ -1334,6 +1537,7 @@ export default async function morphExtension(pi) {
 			ctx.ui.setStatus("morph", undefined);
 		}
 		activeSessionCount = Math.max(0, activeSessionCount - 1);
+		autoCompactStates.delete(getSessionKey(ctx));
 		if (statsServer && activeSessionCount === 0) {
 			const serverToClose = statsServer;
 			statsServer = null;
@@ -1404,9 +1608,40 @@ export default async function morphExtension(pi) {
 		modelContextTokens = event.model?.contextWindow || modelContextTokens;
 	});
 
+	pi.on("message_end", async (event, ctx) => {
+		if (event.message?.role !== "assistant") return;
+		const sessionKey = getSessionKey(ctx);
+		const autoCompactState =
+			autoCompactStates.get(sessionKey) || createAutoCompactState();
+		autoCompactStates.set(sessionKey, autoCompactState);
+		if (
+			!shouldTriggerProactiveCompact({
+				config,
+				clients,
+				ctx,
+				modelContextTokens,
+				state: autoCompactState,
+				forceMorphCompactRef,
+				strictMorphCompactRef,
+			})
+		) {
+			return;
+		}
+
+		autoCompactState.lastAttemptAt = Date.now();
+		scheduleProactiveCompact(pi, autoCompactState);
+		setMorphFooterStatus(ctx);
+	});
+
 	pi.on("session_before_compact", async (event, ctx) => {
 		const forceMorphCompact = forceMorphCompactRef.value;
 		const strictMorphCompact = strictMorphCompactRef.value;
+		const sessionKey = getSessionKey(ctx);
+		const autoCompactState =
+			autoCompactStates.get(sessionKey) || createAutoCompactState();
+		autoCompactStates.set(sessionKey, autoCompactState);
+		autoCompactState.compactionInProgress = true;
+		setMorphFooterStatus(ctx);
 		try {
 			const result = await runMorphCompaction(
 				event,
@@ -1418,6 +1653,14 @@ export default async function morphExtension(pi) {
 			);
 			forceMorphCompactRef.value = false;
 			strictMorphCompactRef.value = false;
+			autoCompactState.inFlight = false;
+			autoCompactState.compactionInProgress = false;
+			autoCompactState.lastCompletionAt = Date.now();
+			autoCompactState.lastMeasuredChars = estimateCharsFromMessages(
+				getMessagesFromBranchEntries(event.branchEntries),
+			);
+			autoCompactState.armed = false;
+			setMorphFooterStatus(ctx);
 			if (!result) return;
 			if (statsEnabled) {
 				await appendStatsEvent(
@@ -1440,15 +1683,13 @@ export default async function morphExtension(pi) {
 			const message = error?.message || String(error);
 			forceMorphCompactRef.value = false;
 			strictMorphCompactRef.value = false;
-			if (
-				forceMorphCompact &&
-				(
-					message === "There are no older messages available to compact after preserving recent context." ||
-					message === "There is no serializable message content available for Morph compaction."
-				)
-			) {
+			autoCompactState.inFlight = false;
+			autoCompactState.compactionInProgress = false;
+			autoCompactState.lastSkipAt = Date.now();
+			setMorphFooterStatus(ctx);
+			if (forceMorphCompact && isExpectedMorphCompactionSkip(message)) {
 				if (ctx.hasUI) {
-					ctx.ui.notify(`Morph compact skipped: ${message}`, "warning");
+					ctx.ui.notify(`Morph compact skipped: ${message}`, "info");
 				}
 				return;
 			}
@@ -1463,7 +1704,16 @@ export default async function morphExtension(pi) {
 				ctx.ui.notify("Running Morph API live test...", "info");
 			}
 			const apiProbeStatus = await probeMorphApi(config, clients);
-			const lines = buildStatusLines(config, clients, configFile, apiProbeStatus);
+			const proactiveAutoCompactStatus = formatProactiveAutoCompactStatus(
+				autoCompactStates.get(getSessionKey(ctx)),
+			);
+			const lines = buildStatusLines(
+				config,
+				clients,
+				configFile,
+				apiProbeStatus,
+				proactiveAutoCompactStatus,
+			);
 			const message = formatStatusMessage(lines);
 			if (ctx.hasUI) {
 				ctx.ui.notify(message, "info");
@@ -1549,6 +1799,52 @@ export default async function morphExtension(pi) {
 			const message = formatSelfTestMessage(results);
 			if (ctx.hasUI) {
 				ctx.ui.notify(message, "info");
+			}
+		},
+	});
+
+	pi.registerCommand("morph-auto-compact-run", {
+		description: "Internal command used to run proactive Morph compaction and resume the session",
+		handler: async (_args, ctx) => {
+			const sessionKey = getSessionKey(ctx);
+			const autoCompactState =
+				autoCompactStates.get(sessionKey) || createAutoCompactState();
+			autoCompactStates.set(sessionKey, autoCompactState);
+			autoCompactState.scheduled = false;
+			autoCompactState.inFlight = true;
+			autoCompactState.compactionInProgress = true;
+			autoCompactState.lastAttemptAt = Date.now();
+			setMorphFooterStatus(ctx);
+			let settled = false;
+			await new Promise((resolve) => {
+				const maybePromise = ctx.compact({
+					onComplete: () => {
+						settled = true;
+						finishAutoCompactAttempt(autoCompactState, "complete");
+						setMorphFooterStatus(ctx);
+						queueAutoCompactContinue(pi, ctx, "continue the previous task");
+						resolve();
+					},
+					onError: () => {
+						settled = true;
+						finishAutoCompactAttempt(autoCompactState, "skip");
+						setMorphFooterStatus(ctx);
+						resolve();
+					},
+				});
+				if (maybePromise && typeof maybePromise.then === "function") {
+					maybePromise.finally(() => {
+						if (!settled) resolve();
+					});
+					return;
+				}
+				queueMicrotask(() => {
+					if (!settled) resolve();
+				});
+			});
+			if (!settled) {
+				finishAutoCompactAttempt(autoCompactState, "skip");
+				setMorphFooterStatus(ctx);
 			}
 		},
 	});

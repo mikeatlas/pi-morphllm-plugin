@@ -331,22 +331,33 @@ test("morph_status reports live API probe result", async () => {
 		const pi = createFakePi();
 		await extension(pi);
 
+		const sessionStart = pi.handlers.get("session_start");
 		const command = pi.commands.get("morph_status");
+		assert.ok(sessionStart);
 		assert.ok(command);
 
 		const notifications = [];
-		await command.handler("", {
+		const ctx = {
 			hasUI: true,
+			cwd: tempCwd,
+			sessionManager: {
+				getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
+				getLeafId: () => "leaf-1",
+			},
 			ui: {
 				notify(message, level) {
 					notifications.push({ message, level });
 				},
+				setStatus() {},
 			},
-		});
+		};
+		await sessionStart({}, ctx);
+		await command.handler("", ctx);
 
 		assert.equal(notifications[0].message, "Running Morph API live test...");
 		assert.match(notifications[1].message, /Morph plugin version: 0\.1\.9/);
 		assert.match(notifications[1].message, /Morph API live test: ok/);
+		assert.match(notifications[1].message, /Proactive auto compact: armed/);
 	} finally {
 		globalThis.fetch = originalFetch;
 		process.chdir(previousCwd);
@@ -718,45 +729,25 @@ test("morph-compact command reports compact errors without throwing", async () =
 	]);
 });
 
-test("morph-compact requires Morph compaction instead of silently falling back", async () => {
+test("morph-compact keeps strict/manual Morph behavior wired through ctx.compact", async () => {
 	const extension = await loadExtension();
 	const pi = createFakePi();
 	await extension(pi);
 
 	const compactCommand = pi.commands.get("morph-compact");
-	const compactHandler = pi.handlers.get("session_before_compact");
 	assert.ok(compactCommand);
-	assert.ok(compactHandler);
 
+	let receivedOptions = null;
 	await compactCommand.handler("", {
 		hasUI: false,
-		compact() {},
+		compact(options) {
+			receivedOptions = options;
+		},
 		ui: { notify() {} },
 	});
 
-	await assert.rejects(() =>
-		compactHandler(
-			{
-				branchEntries: [
-					{
-						type: "message",
-						message: {
-							role: "user",
-							content: [{ type: "text", text: "small message" }],
-						},
-					},
-				],
-				preparation: {
-					firstKeptEntryId: "abc",
-					tokensBefore: 100,
-				},
-			},
-			{
-				hasUI: false,
-				ui: { notify() {} },
-			},
-		),
-	);
+	assert.equal(typeof receivedOptions?.onComplete, "function");
+	assert.equal(typeof receivedOptions?.onError, "function");
 });
 
 test("trimMessagesForCompaction returns all messages as older when compactPreserveRecent is 0", () => {
@@ -770,7 +761,7 @@ test("trimMessagesForCompaction returns all messages as older when compactPreser
 	assert.deepEqual(split?.recent, []);
 });
 
-test("morph-compact always forces Morph when auto compaction is disabled", async () => {
+test("morph-compact still invokes ctx.compact when auto compaction is disabled", async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
 	const previousHome = process.env.HOME;
@@ -788,41 +779,18 @@ test("morph-compact always forces Morph when auto compaction is disabled", async
 		await extension(pi);
 
 		const compactCommand = pi.commands.get("morph-compact");
-		const compactHandler = pi.handlers.get("session_before_compact");
 		assert.ok(compactCommand);
-		assert.ok(compactHandler);
 
+		let called = 0;
 		await compactCommand.handler("", {
 			hasUI: false,
-			compact() {},
+			compact() {
+				called += 1;
+			},
 			ui: { notify() {} },
 		});
 
-		await assert.rejects(
-			() =>
-				compactHandler(
-					{
-						branchEntries: [
-							{
-								type: "message",
-								message: {
-									role: "user",
-									content: [{ type: "text", text: "small message" }],
-								},
-							},
-						],
-						preparation: {
-							firstKeptEntryId: "abc",
-							tokensBefore: 100,
-						},
-					},
-					{
-						hasUI: false,
-						ui: { notify() {} },
-					},
-				),
-			/Conversation is below the Morph compaction threshold/,
-		);
+		assert.equal(called, 1);
 	} finally {
 		process.chdir(previousCwd);
 		if (previousHome === undefined) delete process.env.HOME;
@@ -875,6 +843,416 @@ test("auto compaction skips Morph when auto compaction is disabled", async () =>
 		);
 
 		assert.equal(result, undefined);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("message_end schedules internal proactive auto compact after threshold is crossed", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.chdir(tempCwd);
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", compactContextThreshold: 0.01, compactPreserveRecent: 0 }, null, 2)}\n`,
+		"utf8",
+	);
+	process.env.HOME = tempHome;
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		const sentMessages = [];
+		pi.sendUserMessage = (content, options) => {
+			sentMessages.push({ content, options });
+		};
+		await extension(pi);
+
+		const sessionStart = pi.handlers.get("session_start");
+		const messageEnd = pi.handlers.get("message_end");
+		assert.ok(sessionStart);
+		assert.ok(messageEnd);
+
+		const branchEntries = [
+			{
+				type: "message",
+				message: {
+					role: "user",
+					content: [{ type: "text", text: "x".repeat(6000) }],
+				},
+			},
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "y".repeat(6000) }],
+				},
+			},
+		];
+		const ctx = {
+			hasUI: false,
+			cwd: tempCwd,
+			hasPendingMessages: () => false,
+			sessionManager: {
+				getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
+				getLeafId: () => "leaf-1",
+				getBranch: () => branchEntries,
+			},
+			ui: { notify() {} },
+		};
+
+		await sessionStart({}, ctx);
+		await messageEnd(
+			{
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "trigger" }],
+				},
+			},
+			ctx,
+		);
+
+		assert.deepEqual(sentMessages, [
+			{ content: "/morph-auto-compact-run", options: { deliverAs: "steer", triggerTurn: true } },
+		]);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("morph-auto-compact-run compacts and queues resume follow-up", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.chdir(tempCwd);
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", compactContextThreshold: 0.01, compactPreserveRecent: 0 }, null, 2)}\n`,
+		"utf8",
+	);
+	process.env.HOME = tempHome;
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		const sentMessages = [];
+		pi.sendUserMessage = (content, options) => {
+			sentMessages.push({ content, options });
+		};
+		await extension(pi);
+
+		const sessionStart = pi.handlers.get("session_start");
+		const autoCompactRun = pi.commands.get("morph-auto-compact-run");
+		assert.ok(sessionStart);
+		assert.ok(autoCompactRun);
+
+		let compactCalls = 0;
+		const ctx = {
+			hasUI: false,
+			cwd: tempCwd,
+			hasPendingMessages: () => false,
+			sessionManager: {
+				getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
+				getLeafId: () => "leaf-1",
+			},
+			compact(options) {
+				compactCalls += 1;
+				options?.onComplete?.({ summary: "done" });
+			},
+			ui: { notify() {}, setStatus() {} },
+		};
+
+		await sessionStart({}, ctx);
+		await autoCompactRun.handler("", ctx);
+
+		assert.equal(compactCalls, 1);
+		assert.deepEqual(sentMessages, [
+			{ content: "continue the previous task", options: { deliverAs: "followUp", triggerTurn: true } },
+		]);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("morph-auto-compact-run does not queue continue when pending messages already exist", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.chdir(tempCwd);
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", compactContextThreshold: 0.01, compactPreserveRecent: 0 }, null, 2)}\n`,
+		"utf8",
+	);
+	process.env.HOME = tempHome;
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		const followUps = [];
+		pi.sendUserMessage = (content, options) => {
+			followUps.push({ content, options });
+		};
+		await extension(pi);
+
+		const sessionStart = pi.handlers.get("session_start");
+		const autoCompactRun = pi.commands.get("morph-auto-compact-run");
+		assert.ok(sessionStart);
+		assert.ok(autoCompactRun);
+
+		const ctx = {
+			hasUI: false,
+			cwd: tempCwd,
+			hasPendingMessages: () => true,
+			sessionManager: {
+				getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
+				getLeafId: () => "leaf-1",
+			},
+			compact(options) {
+				options?.onComplete?.({ summary: "done" });
+			},
+			ui: { notify() {}, setStatus() {} },
+		};
+
+		await sessionStart({}, ctx);
+		await autoCompactRun.handler("", ctx);
+
+		assert.deepEqual(followUps, []);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("message_end ignores non-assistant messages for proactive compaction", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.chdir(tempCwd);
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", compactContextThreshold: 0.01, compactPreserveRecent: 0 }, null, 2)}\n`,
+		"utf8",
+	);
+	process.env.HOME = tempHome;
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+
+		const sessionStart = pi.handlers.get("session_start");
+		const messageEnd = pi.handlers.get("message_end");
+		assert.ok(sessionStart);
+		assert.ok(messageEnd);
+
+		let compactCalls = 0;
+		const ctx = {
+			hasUI: false,
+			cwd: tempCwd,
+			sessionManager: {
+				getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
+				getLeafId: () => "leaf-1",
+				getBranch: () => [
+					{
+						type: "message",
+						message: {
+							role: "user",
+							content: [{ type: "text", text: "x".repeat(6000) }],
+						},
+					},
+				],
+			},
+			async compact() {
+				compactCalls += 1;
+			},
+			ui: { notify() {} },
+		};
+
+		await sessionStart({}, ctx);
+		await messageEnd(
+			{
+				message: {
+					role: "user",
+					content: [{ type: "text", text: "trigger" }],
+				},
+			},
+			ctx,
+		);
+
+		assert.equal(compactCalls, 0);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("message_end does not re-enter proactive auto compact scheduling while one is already scheduled", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.chdir(tempCwd);
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", compactContextThreshold: 0.01, compactPreserveRecent: 0 }, null, 2)}\n`,
+		"utf8",
+	);
+	process.env.HOME = tempHome;
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		const sentMessages = [];
+		pi.sendUserMessage = (content, options) => {
+			sentMessages.push({ content, options });
+		};
+		await extension(pi);
+
+		const sessionStart = pi.handlers.get("session_start");
+		const messageEnd = pi.handlers.get("message_end");
+		assert.ok(sessionStart);
+		assert.ok(messageEnd);
+
+		const branchEntries = [
+			{
+				type: "message",
+				message: {
+					role: "user",
+					content: [{ type: "text", text: "x".repeat(6000) }],
+				},
+			},
+		];
+		const ctx = {
+			hasUI: false,
+			cwd: tempCwd,
+			sessionManager: {
+				getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
+				getLeafId: () => "leaf-1",
+				getBranch: () => branchEntries,
+			},
+			ui: { notify() {} },
+		};
+
+		await sessionStart({}, ctx);
+		await messageEnd(
+			{ message: { role: "assistant", content: [{ type: "text", text: "first" }] } },
+			ctx,
+		);
+		await messageEnd(
+			{ message: { role: "assistant", content: [{ type: "text", text: "second" }] } },
+			ctx,
+		);
+
+		assert.deepEqual(sentMessages, [
+			{ content: "/morph-auto-compact-run", options: { deliverAs: "steer", triggerTurn: true } },
+		]);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("morph-auto-compact-run recovers if ctx.compact resolves without callbacks", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.chdir(tempCwd);
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", compactContextThreshold: 0.01, compactPreserveRecent: 0 }, null, 2)}\n`,
+		"utf8",
+	);
+	process.env.HOME = tempHome;
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		const sentMessages = [];
+		pi.sendUserMessage = (content, options) => {
+			sentMessages.push({ content, options });
+		};
+		await extension(pi);
+
+		const sessionStart = pi.handlers.get("session_start");
+		const autoCompactRun = pi.commands.get("morph-auto-compact-run");
+		const messageEnd = pi.handlers.get("message_end");
+		assert.ok(sessionStart);
+		assert.ok(autoCompactRun);
+		assert.ok(messageEnd);
+
+		let compactCalls = 0;
+		const branchEntries = [
+			{
+				type: "message",
+				message: {
+					role: "user",
+					content: [{ type: "text", text: "x".repeat(6000) }],
+				},
+			},
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "y".repeat(6000) }],
+				},
+			},
+		];
+		const ctx = {
+			hasUI: false,
+			cwd: tempCwd,
+			hasPendingMessages: () => false,
+			sessionManager: {
+				getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
+				getLeafId: () => "leaf-1",
+				getBranch: () => branchEntries,
+			},
+			compact() {
+				compactCalls += 1;
+			},
+			ui: { notify() {}, setStatus() {} },
+		};
+
+		await sessionStart({}, ctx);
+		await autoCompactRun.handler("", ctx);
+		assert.equal(compactCalls, 1);
+		assert.deepEqual(sentMessages, []);
+
+		const originalNow = Date.now;
+		Date.now = () => originalNow() + 6000;
+		try {
+			await messageEnd(
+				{ message: { role: "assistant", content: [{ type: "text", text: "second" }] } },
+				ctx,
+			);
+		} finally {
+			Date.now = originalNow;
+		}
+
+		assert.deepEqual(sentMessages, [
+			{ content: "/morph-auto-compact-run", options: { deliverAs: "steer", triggerTurn: true } },
+		]);
 	} finally {
 		process.chdir(previousCwd);
 		if (previousHome === undefined) delete process.env.HOME;
@@ -1176,7 +1554,21 @@ test("stats dashboard stays up until the last session shuts down", async () => {
 		assert.ok(start);
 		assert.ok(shutdown);
 
-		const uiCtx = { hasUI: true, ui: { setStatus() {}, notify() {} } };
+		const statusUpdates = [];
+		const uiCtx = {
+			hasUI: true,
+			cwd: tempCwd,
+			sessionManager: {
+				getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
+				getLeafId: () => "leaf-1",
+			},
+			ui: {
+				setStatus(key, value) {
+					statusUpdates.push({ key, value });
+				},
+				notify() {},
+			},
+		};
 		await start({}, uiCtx);
 		await start({}, uiCtx);
 		await shutdown({}, uiCtx);
@@ -1184,6 +1576,7 @@ test("stats dashboard stays up until the last session shuts down", async () => {
 		const resultWhileOneSessionRemains = await pi.commands.get("morph_stats").handler("", { hasUI: false, ui: { notify() {} } });
 		assert.match(resultWhileOneSessionRemains.content[0].text, /http:\/\/127\.0\.0\.1:/);
 		assert.doesNotMatch(resultWhileOneSessionRemains.content[0].text, /Status: unavailable/);
+		assert.match(statusUpdates[0].value, /MorphLLM \(1 key\) \| auto: armed/);
 
 		await shutdown({}, uiCtx);
 		const resultAfterLastShutdown = await pi.commands.get("morph_stats").handler("", { hasUI: false, ui: { notify() {} } });
@@ -1193,6 +1586,51 @@ test("stats dashboard stays up until the last session shuts down", async () => {
 		const resultAfterRestart = await pi.commands.get("morph_stats").handler("", { hasUI: false, ui: { notify() {} } });
 		assert.match(resultAfterRestart.content[0].text, /http:\/\/127\.0\.0\.1:/);
 		assert.doesNotMatch(resultAfterRestart.content[0].text, /Status: unavailable/);
+	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("stats dashboard snapshot includes proactive auto compact runtime status", async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	const port = await reserveTestPort();
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "test-key", statsDashboard: { enabled: true, token: "stable-token", autoOpen: false, storagePath: "./stats.jsonl", port } }, null, 2)}\n`,
+		"utf8",
+	);
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+		const start = pi.handlers.get("session_start");
+		assert.ok(start);
+		await start(
+			{},
+			{
+				hasUI: false,
+				cwd: tempCwd,
+				sessionManager: {
+					getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
+					getLeafId: () => "leaf-1",
+				},
+				ui: { notify() {} },
+			},
+		);
+
+		const response = await fetch(`http://127.0.0.1:${port}/snapshot?token=stable-token`);
+		assert.equal(response.status, 200);
+		const payload = await response.json();
+		assert.equal(payload.options.runtimeStatus.proactiveAutoCompact, "armed");
 	} finally {
 		process.chdir(previousCwd);
 		if (previousHome === undefined) delete process.env.HOME;
