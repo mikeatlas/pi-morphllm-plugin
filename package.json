@@ -27,6 +27,7 @@
   "files": [
     "extensions",
     "prompts",
+    "skills",
     "images",
     "README.md"
   ],
@@ -36,6 +37,11 @@
     ],
     "prompts": [
       "./prompts/morph-tools.md"
+    ],
+    "skills": [
+      "./skills/morph-power-user.md",
+      "./skills/morph-reviewer.md",
+      "./skills/morph-glance-pr.md"
     ]
   },
   "scripts": {

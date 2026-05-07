@@ -17,6 +17,8 @@ Use it when you want Pi to:
 - apply larger or multi-location edits through `morph_fastapply`
 - search the current workspace with natural language through `warpgrep_codebase_search`
 - inspect public GitHub repositories through `warpgrep_github_search`
+- test direct URLs through `morph_browser_test_url`
+- test GitHub pull request previews through `morph_glance_test_pr`
 - compact long conversations with Morph before falling back to Pi
 - keep Morph configuration in one JSON file instead of scattered runtime environment variables
 
@@ -29,6 +31,8 @@ This plugin is a good fit if you use Pi regularly and want Morph to be part of y
 - refactoring or editing larger files safely
 - searching unfamiliar codebases with natural language
 - inspecting public GitHub repositories without cloning them locally
+- validating direct URLs with Morph-managed browser automation
+- validating PR preview deployments with CI-style browser checks
 - reducing long session context with Morph compaction
 - standardizing Morph setup across projects with file-based config
 
@@ -39,10 +43,13 @@ If you only need a one-off note about Morph or a manual prompt pattern, this pac
 - `morph_fastapply` for Fast Apply style file merging with dry-run preview
 - `warpgrep_codebase_search` for local exploratory code search
 - `warpgrep_github_search` for public GitHub source lookup
+- `morph_browser_test_url` for generic URL testing with Morph browser automation
+- `morph_glance_test_pr` for PR-native preview testing with GitHub context and browser automation
 - Morph compaction integration for large conversations
 - File-based `baseUrl` / `baseApi` endpoint configuration
 - Single-key and multiple-key Morph API configuration
 - Prompt-level Morph-first routing guidance without blocking native Pi tools
+- Bundled skills for power users, reviewers, and PR testing workflows
 
 ## Install
 
@@ -68,7 +75,7 @@ This loads the package temporarily for the current Pi run without adding it to y
 pi -e .
 ```
 
-This loads the package manifest from `package.json`, so Pi discovers both the Morph extension and the bundled prompt resource.
+This loads the package manifest from `package.json`, so Pi discovers the Morph extension, bundled prompt resource, and skills.
 
 ### Extension-only development shortcut
 
@@ -76,7 +83,7 @@ This loads the package manifest from `package.json`, so Pi discovers both the Mo
 pi -e ./extensions/morph/index.js
 ```
 
-Use the extension entrypoint directly only when you intentionally want to test the extension file by itself. That path does not load the package prompt resource from `prompts/morph-tools.md`.
+Use the extension entrypoint directly only when you intentionally want to test the extension file by itself. That path does not load the package prompt resource from `prompts/morph-tools.md` or bundled skills.
 
 ## Editing Policy
 
@@ -119,7 +126,9 @@ Example config:
   "editEnabled": true,
   "warpgrepEnabled": true,
   "warpgrepGithubEnabled": true,
+  "browserUrlEnabled": true,
   "autoCompactEnabled": true,
+  "glancePrEnabled": true,
   "routing": {
     "editMode": "force",
     "codebaseSearchMode": "force",
@@ -142,7 +151,8 @@ Example config:
   "compactIncludeLineRanges": true,
   "timeoutMs": 30000,
   "warpGrepTimeoutMs": 60000,
-  "compactTimeoutMs": 60000
+  "compactTimeoutMs": 60000,
+  "glanceTimeoutMs": 120000
 }
 ```
 
@@ -184,6 +194,9 @@ Routing config lives inside `morph.json`:
 - `routing.codebaseSearchMode` - `prefer`, `strong`, or `force` for prompt-level local WarpGrep guidance; default is `force`
 - `routing.githubSearchMode` - `prefer`, `strong`, or `force` for prompt-level public GitHub WarpGrep guidance; default is `force`
 - `routing.fallbackToNativeTools` - when `true`, Morph tool failures explicitly fall back to native Pi tools
+- `browserUrlEnabled` - when `true`, registers `morph_browser_test_url` for generic URL browser testing; default is `true`
+- `glancePrEnabled` - when `true`, registers `morph_glance_test_pr` for PR-native preview testing; default is `true`
+- `glanceTimeoutMs` - how long to wait for Glance video/recording completion before timing out; default is `120000`
 - `statsDashboard.enabled` - when `true`, auto-runs the Morph stats dashboard server and registers `/morph_stats`
 - `statsDashboard.host` - bind host or IP for the dashboard server; default is `127.0.0.1`
 - `statsDashboard.port` - non-standard dashboard port; default is `47631`
@@ -201,7 +214,7 @@ Invalid routing mode strings automatically fall back to safe defaults:
 
 - `/morph_status` shows the loaded config path, API key status, live API probe result, SDK status, base URL, feature flags, routing mode state, and whether Morph-first guidance is active.
 - `/morph_settings` opens a simple interactive menu for updating routing settings in `morph.json`.
-- `/morph_selftest` runs end-to-end checks for the API probe, FastApply, local WarpGrep, GitHub WarpGrep, and compact using temporary files and sample queries.
+- `/morph_selftest` runs end-to-end checks for the API probe, FastApply, local WarpGrep, GitHub WarpGrep, compact, and reports Glance PR readiness/missing setup.
 - `/morph_stats` appears only when `statsDashboard.enabled` is `true`, and prints the dashboard URL, bind host, port, storage path, quick usage summary, and SSH port-forward hint for localhost binds.
 - `/morph-compact` is explicit and Morph-only: the manual command requires Morph compaction and reports a clear warning when compaction cannot run.
 - Automatic compaction is Morph-first when `autoCompactEnabled` is enabled, then falls back to Pi if Morph cannot produce a result.
@@ -220,6 +233,7 @@ Example `/morph_status` fields:
 - `Morph API key source: single key`, `3 keys (round-robin)`, or `key file: ~/.pi/agent/morph.env` depending on your configuration
 - `Morph API live test: ok`, `failed (authentication error: ...)`, `failed (request timeout: ...)`, `failed (network/base URL error: ...)`, or `skipped (...)`
 - `Morph FastApply enabled: true`
+- `Glance PR enabled: true`
 - `Auto compaction policy: Morph first, Pi fallback`
 - `Manual /morph-compact policy: Morph required`
 - `Routing edit mode: force`
@@ -263,6 +277,9 @@ Then run `/morph_stats`. With the default `statsDashboard.autoOpen: true`, the p
 - Read the file first and provide `code_edit` as marker-wrapped anchor snippets, not feature-level intent alone.
 - `warpgrep_codebase_search` answers exploratory questions about the current workspace.
 - `warpgrep_github_search` searches public GitHub repositories without cloning them locally.
+- `morph_browser_test_url` opens a direct URL in Morph browser automation, follows the provided task, and returns a summary plus recording artifacts when available.
+- `morph_glance_test_pr` fetches PR context through the Morph GitHub SDK, finds a successful preview deployment, runs a browser test, and updates a GitHub check run by default.
+- Set `postComment: true` when you also want a PR comment with a recording preview.
 - Tool preference strength and fallback behavior are controlled by `routing` in `morph.json`.
 - In `force` mode, the extension applies the strongest Morph-first guidance in prompts and tool descriptions for suitable cases after the file has been read and anchor snippets are available, but native tools remain available.
 - In `strong` mode, the extension strongly prefers Morph tools for suitable cases after the file has been read and anchor snippets are available.
@@ -284,6 +301,86 @@ Example `morph_fastapply` preview call:
 ```
 
 Use `dry_run: true` first when you want to inspect the diff preview without writing the file. Then rerun the same tool call with `dry_run: false` or omit it to apply the edit.
+
+Example `morph_browser_test_url` call:
+
+```json
+{
+  "url": "https://netq.me",
+  "task": "Open the premium page and confirm the premium section loads without obvious errors",
+  "recordVideo": true,
+  "maxSteps": 12
+}
+```
+
+Example `morph_glance_test_pr` call:
+
+```json
+{
+  "owner": "acme",
+  "repo": "app",
+  "prNumber": 42,
+  "task": "Focus on the login and signup flows changed in this PR",
+  "preferredEnvironment": "preview",
+  "postComment": true
+}
+```
+
+This tool assumes the Morph GitHub App is installed for the repository and that the PR has a successful preview deployment. By default it creates and updates a `Morph Preview Test` check run; set `postComment: true` to also publish a PR comment with the result and recording preview.
+
+## Skills
+
+This package includes three bundled skills to enhance Morph workflows:
+
+### `morph-power-user`
+
+Expert-level decision policy for `morph_fastapply`, `warpgrep_codebase_search`, and `warpgrep_github_search`.
+
+**Focus:**
+- Strategic tool selection (when to use FastApply vs native edit vs write)
+- Dry run strategy and anchor quality guidelines
+- WarpGrep usage patterns and fallback strategies
+- Execution patterns for safe refactoring and exploratory edits
+
+**Use when:**
+- Multi-file refactoring or scattered edits
+- Exploring unfamiliar codebases
+- Working with large files or whitespace-sensitive languages
+- Need guidance on Morph tool selection
+
+### `morph-reviewer`
+
+Quality gate and validation layer for Morph tool outputs.
+
+**Focus:**
+- Post-execution validation (anchor quality, completeness, safety)
+- Search result quality assessment
+- Compaction effectiveness evaluation
+- Fallback appropriateness validation
+
+**Use when:**
+- After FastApply completes (especially without dry run)
+- After WarpGrep returns results
+- After automatic compaction runs
+- Before committing Morph-generated changes
+
+### `morph-glance-pr`
+
+Specialized skill for `morph_glance_test_pr` — PR-native browser verification.
+
+**Focus:**
+- Task formulation for PR preview testing
+- Environment selection strategies
+- Check run vs PR comment decision guidance
+- Result interpretation and retry strategies
+
+**Use when:**
+- Validating PR preview deployments
+- Testing UI changes in pull requests
+- Running automated browser checks on PRs
+- Need guidance on effective PR testing tasks
+
+**Note:** For generic URL testing with `morph_browser_test_url`, use your own browser testing skill if available.
 
 ## Hooks And Compaction
 
@@ -312,7 +409,7 @@ pi -e .
 
 Useful development modes:
 
-- `pi -e .` loads the full package manifest, extension, and bundled prompt resource.
+- `pi -e .` loads the full package manifest, extension, bundled prompt resource, and skills.
 - `pi -e ./extensions/morph/index.js` loads only the extension entrypoint.
 - `npm test` runs the package tests.
 
@@ -320,7 +417,7 @@ Useful development modes:
 
 - Default Morph endpoint is `https://api.morphllm.com`.
 - Set `baseUrl` or `baseApi` in JSON when you want a custom endpoint.
-- The package manifest in `package.json` allows Pi to auto-discover the extension and prompt resource.
+- The package manifest in `package.json` allows Pi to auto-discover the extension, prompt resource, and skills.
 - Automatic config creation happens on first runtime load, not during `pi install`.
 - Automatic config creation only targets the global `~/.pi/agent/morph.json` path, never a project-local file by default.
 
