@@ -330,7 +330,7 @@ This tool assumes the Morph GitHub App is installed for the repository and that 
 
 ## Skills
 
-This package includes three bundled skills to enhance Morph workflows:
+This package includes four bundled skills to enhance Morph workflows:
 
 ### `morph-power-user`
 
@@ -380,7 +380,22 @@ Specialized skill for `morph_glance_test_pr` — PR-native browser verification.
 - Running automated browser checks on PRs
 - Need guidance on effective PR testing tasks
 
-**Note:** For generic URL testing with `morph_browser_test_url`, use your own browser testing skill if available.
+### `morph-production-tester`
+
+Automatic production site testing with code-aware analysis for `morph_browser_test_url`.
+
+**Focus:**
+- Automatic detection of routes and components using `warpgrep_codebase_search`
+- Comprehensive analysis of buttons, forms, and interactive elements from code
+- Single comprehensive browser test execution
+- Authentication detection and credential handling
+- Code-aware test result analysis and reporting
+
+**Use when:**
+- Pre-production validation before deploying
+- Post-deployment smoke testing
+- Testing all functionality on a specific page automatically
+- Need code-aware comprehensive testing strategy
 
 ## Hooks And Compaction
 

@@ -41,7 +41,8 @@
     "skills": [
       "./skills/morph-power-user.md",
       "./skills/morph-reviewer.md",
-      "./skills/morph-glance-pr.md"
+      "./skills/morph-glance-pr.md",
+      "./skills/morph-production-tester.md"
     ]
   },
   "scripts": {
