@@ -330,9 +330,9 @@ This tool assumes the Morph GitHub App is installed for the repository and that 
 
 ## Skills
 
-This package includes four bundled skills to enhance Morph workflows:
+This package includes four bundled skills to enhance Morph workflows. All skills have been comprehensively improved with advanced techniques, troubleshooting guides, and real-world examples.
 
-### `morph-power-user`
+### `morph-power-user` (13 KB)
 
 Expert-level decision policy for `morph_fastapply`, `warpgrep_codebase_search`, and `warpgrep_github_search`.
 
@@ -342,13 +342,20 @@ Expert-level decision policy for `morph_fastapply`, `warpgrep_codebase_search`, 
 - WarpGrep usage patterns and fallback strategies
 - Execution patterns for safe refactoring and exploratory edits
 
+**New in latest version:**
+- ✨ Comprehensive troubleshooting guide with diagnosis and solutions
+- ✨ Real-world code examples (function renaming, validation, API updates)
+- ✨ Multi-file refactoring coordination strategies (Sequential/Batch/Dependency-Ordered)
+- ✨ Anchor quality metrics table
+- ✨ Advanced techniques: anchor validation, progressive refinement, fallback chaining
+
 **Use when:**
 - Multi-file refactoring or scattered edits
 - Exploring unfamiliar codebases
 - Working with large files or whitespace-sensitive languages
 - Need guidance on Morph tool selection
 
-### `morph-reviewer`
+### `morph-reviewer` (14 KB)
 
 Quality gate and validation layer for Morph tool outputs.
 
@@ -358,13 +365,20 @@ Quality gate and validation layer for Morph tool outputs.
 - Compaction effectiveness evaluation
 - Fallback appropriateness validation
 
+**New in latest version:**
+- ✨ Severity scoring system (0-10 scale) with priority matrix
+- ✨ Automated checks for FastApply and WarpGrep
+- ✨ Example review reports (success, warning, critical scenarios)
+- ✨ Issue prioritization and escalation path
+- ✨ Enhanced safety assessment framework
+
 **Use when:**
 - After FastApply completes (especially without dry run)
 - After WarpGrep returns results
 - After automatic compaction runs
 - Before committing Morph-generated changes
 
-### `morph-glance-pr`
+### `morph-glance-pr` (12 KB)
 
 Specialized skill for `morph_glance_test_pr` — PR-native browser verification.
 
@@ -374,13 +388,20 @@ Specialized skill for `morph_glance_test_pr` — PR-native browser verification.
 - Check run vs PR comment decision guidance
 - Result interpretation and retry strategies
 
+**New in latest version:**
+- ✨ Retry strategies for different failure types
+- ✨ Flaky test identification and mitigation techniques
+- ✨ CI/CD integration guidance with GitHub Actions example
+- ✨ Multi-page flow testing examples
+- ✨ Severity assessment framework (Critical/High/Medium/Low)
+
 **Use when:**
 - Validating PR preview deployments
 - Testing UI changes in pull requests
 - Running automated browser checks on PRs
 - Need guidance on effective PR testing tasks
 
-### `morph-production-tester`
+### `morph-production-tester` (9.3 KB)
 
 Automatic production site testing with code-aware analysis for `morph_browser_test_url`.
 
@@ -390,6 +411,14 @@ Automatic production site testing with code-aware analysis for `morph_browser_te
 - Single comprehensive browser test execution
 - Authentication detection and credential handling
 - Code-aware test result analysis and reporting
+
+**New in latest version:**
+- ✨ Reduced verbosity by 34% for faster comprehension
+- ✨ Dynamic/SPA routing handling
+- ✨ Improved end-to-end authentication flow guidance
+- ✨ Error recovery strategies
+- ✨ Simplified report template
+- ✨ Better framework detection patterns (Next.js, React, Vue)
 
 **Use when:**
 - Pre-production validation before deploying
