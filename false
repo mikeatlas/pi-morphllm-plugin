@@ -1,0 +1,103 @@
+Minimal touch points for compact integration
+
+1) Pass an explicit query to Morph Compact
+
+Current flow
+- Compact requests for automatic/session compaction are built in `extensions/morph/index.js:1042` inside `runMorphCompaction()`. Payload today is:
+  - `messages`
+  - `compressionRatio: config.compactRatio`
+  - `preserveRecent: 0`
+- The same SDK method is also called in the compact probe and self-test paths:
+  - `extensions/morph/index.js:1236` in `probeMorphApi()`
+  - `extensions/morph/index.js:1399` in `runMorphSelfTest()`
+- Manual `/morph-compact` and proactive `/morph-auto-compact-run` do not build the payload directly; they call `ctx.compact(...)`, which eventually routes into `session_before_compact` -> `runMorphCompaction()`:
+  - command wiring in `extensions/morph/index.js:1895` and `extensions/morph/index.js:1849`
+  - hook entry in `extensions/morph/index.js:1733` calling `runMorphCompaction(...)`
+
+Minimal code change
+- Add a new config field for the explicit Morph Compact query, then thread it into the payload built in `runMorphCompaction()`.
+- Exact payload touch point:
+  - `extensions/morph/index.js:1042`
+  - add `query: config.compactQuery` to the object passed to `compactClient.compact(...)`
+
+Suggested field name
+- `compactQuery`
+- Reason: it maps directly to the user request and keeps existing compact settings grouped.
+
+Likely companion updates
+- `extensions/morph/index.js:1236` (`probeMorphApi`) should probably also pass the same field, or a fixed probe query, if you want probe coverage for the new request shape.
+- `extensions/morph/index.js:1399` (`runMorphSelfTest`) should probably also pass the same field, or a fixed self-test query, so self-test exercises the same API contract.
+- Tests that stub/assert compact payloads will need updates, especially around the auto compaction path.
+
+2) Expose `includeMarkers` / `includeLineRanges` via config
+
+Current config surface
+- Default JSON config only exposes these compact fields today:
+  - `compactContextThreshold` in `extensions/morph/config.js:164`
+  - `compactPreserveRecent` in `extensions/morph/config.js:165`
+  - `compactRatio` in `extensions/morph/config.js:166`
+- Parsed runtime config only exposes:
+  - `compactContextThreshold` in `extensions/morph/config.js:304`
+  - `compactPreserveRecent` in `extensions/morph/config.js:308`
+  - `compactRatio` in `extensions/morph/config.js:309`
+  - `compactTokenLimit` in `extensions/morph/config.js:310`
+- There are no existing references anywhere in the repo to `includeMarkers` or `includeLineRanges`.
+
+Minimal code changes
+- Add defaults to the generated config shape in `buildDefaultJsonConfig()`:
+  - `extensions/morph/config.js:139`
+  - add:
+    - `compactIncludeMarkers: <bool default>`
+    - `compactIncludeLineRanges: <bool default>`
+- Parse those fields in `getMorphConfig()` return object:
+  - `extensions/morph/config.js:304`
+  - add:
+    - `compactIncludeMarkers: parseBoolValue(json.compactIncludeMarkers, <default>)`
+    - `compactIncludeLineRanges: parseBoolValue(json.compactIncludeLineRanges, <default>)`
+- Thread both parsed fields into the Morph Compact request payload:
+  - `extensions/morph/index.js:1042`
+  - add:
+    - `includeMarkers: config.compactIncludeMarkers`
+    - `includeLineRanges: config.compactIncludeLineRanges`
+
+Exact file/field touch list
+
+Required runtime changes
+- `extensions/morph/config.js`
+  - `buildDefaultJsonConfig()`
+    - add `compactQuery`
+    - add `compactIncludeMarkers`
+    - add `compactIncludeLineRanges`
+  - `getMorphConfig()` return object
+    - add `compactQuery`
+    - add `compactIncludeMarkers`
+    - add `compactIncludeLineRanges`
+- `extensions/morph/index.js`
+  - `runMorphCompaction()` at `extensions/morph/index.js:1042`
+    - add `query: config.compactQuery`
+    - add `includeMarkers: config.compactIncludeMarkers`
+    - add `includeLineRanges: config.compactIncludeLineRanges`
+
+Recommended coverage/supporting changes
+- `extensions/morph/index.js`
+  - `probeMorphApi()` at `extensions/morph/index.js:1236`
+    - optionally pass `query/includeMarkers/includeLineRanges` so probe matches production request shape
+  - `runMorphSelfTest()` at `extensions/morph/index.js:1399`
+    - optionally pass `query/includeMarkers/includeLineRanges` so self-test matches production request shape
+- `README.md`
+  - config example block at `README.md:122`
+  - compact behavior docs around `README.md:203`
+- `test/config.test.mjs`
+  - update/create assertions for newly parsed config fields
+  - strongest touch points are the config default tests around `test/config.test.mjs:100` and `test/config.test.mjs:210`
+- `test/extension.test.mjs`
+  - update compact payload assertions/stubs for session compaction path
+  - best existing payload assertion touch points are around:
+    - `test/extension.test.mjs:967`
+    - `test/extension.test.mjs:1024`
+    - plus the compact stub blocks found by ripgrep at lines `685`, `743`, `787`, `967`, `1024`, `1231`
+
+Bottom line
+- The only strictly required request-builder change is one compact call site: `extensions/morph/index.js:1042`.
+- The config exposure is localized to one config file: `extensions/morph/config.js` defaults + parsing.
+- If you want tests/docs/probe/self-test to stay accurate, also touch `test/config.test.mjs`, `test/extension.test.mjs`, `README.md`, and optionally the compact probe/self-test call sites in `extensions/morph/index.js:1236` and `extensions/morph/index.js:1399`.

@@ -5,12 +5,29 @@ import {
 	buildToolRuntimeNotes,
 	compactThresholdToChars,
 	formatWarpGrepResult,
+	formatWarpGrepStep,
 	normalizeCodeEditInput,
 } from "../extensions/morph/utils.js";
 
 test("normalizeCodeEditInput strips fenced code blocks", () => {
 	const input = "```ts\nconst x = 1;\n```";
 	assert.equal(normalizeCodeEditInput(input), "const x = 1;");
+});
+
+test("formatWarpGrepStep renders readable streaming progress", () => {
+	const output = formatWarpGrepStep({
+		turn: 2,
+		toolCalls: [
+			{ name: "grep", arguments: { pattern: "auth", path: "src" } },
+			{ name: "read", arguments: { path: "src/auth.ts", start: 1, end: 50 } },
+			{ name: "finish", arguments: {} },
+		],
+	});
+
+	assert.match(output, /WarpGrep turn 2/);
+	assert.match(output, /Searching src for "auth"/);
+	assert.match(output, /Reading src\/auth\.ts \(1-50\)/);
+	assert.match(output, /Preparing final result/);
 });
 
 test("formatWarpGrepResult renders valid contexts", () => {
@@ -44,9 +61,11 @@ test("buildMorphSystemRoutingHint includes routing modes and fallback guidance",
 		},
 	});
 
+	assert.match(hint, /Always read the target file before choosing between native edit and morph_fastapply/);
 	assert.match(hint, /Use native edit for small exact replacements/);
-	assert.match(hint, /Use morph_fastapply for large files, multi-location edits/);
+	assert.match(hint, /Use morph_fastapply for large files, multi-location edits, or whitespace-sensitive merges after preparing marker-wrapped anchor snippets/);
 	assert.match(hint, /strongest morph_fastapply-first guidance/);
+	assert.match(hint, /Never call morph_fastapply with feature-level intent alone/);
 	assert.match(hint, /Strongly prefer warpgrep_codebase_search/);
 	assert.match(hint, /If warpgrep_github_search fails/);
 });

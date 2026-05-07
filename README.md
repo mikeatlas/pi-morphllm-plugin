@@ -137,6 +137,9 @@ Example config:
   "compactContextThreshold": 0.85,
   "compactPreserveRecent": 1,
   "compactRatio": 0.3,
+  "compactQuery": "Keep the current user task, accepted constraints, recent decisions, file/code context, tool outputs, and next actionable steps. Remove greetings, repetition, and irrelevant detours.",
+  "compactIncludeMarkers": true,
+  "compactIncludeLineRanges": true,
   "timeoutMs": 30000,
   "warpGrepTimeoutMs": 60000,
   "compactTimeoutMs": 60000
@@ -202,6 +205,10 @@ Invalid routing mode strings automatically fall back to safe defaults:
 - `/morph_stats` appears only when `statsDashboard.enabled` is `true`, and prints the dashboard URL, bind host, port, storage path, quick usage summary, and SSH port-forward hint for localhost binds.
 - `/morph-compact` is explicit and Morph-only: the manual command requires Morph compaction and reports a clear warning when compaction cannot run.
 - Automatic compaction is Morph-first when `autoCompactEnabled` is enabled, then falls back to Pi if Morph cannot produce a result.
+- Proactive auto compaction runs internally inside the extension; it is not exposed as a user slash command.
+- `compactQuery` sends an explicit relevance query to Morph Compact so pruning stays focused on the active task instead of relying on auto-detection.
+- `compactIncludeMarkers` controls whether Morph inserts `(filtered N lines)` markers in compacted output.
+- `compactIncludeLineRanges` controls whether Morph returns removed line-range metadata alongside compacted messages.
 - By default, automatic Morph compaction starts when the session reaches about `85%` of the selected model context window via `compactContextThreshold: 0.85`.
 - When `autoCompactEnabled` is `false`, automatic compaction skips Morph entirely and leaves compaction to Pi.
 
@@ -288,6 +295,7 @@ This package uses Pi extension hooks rather than command aliases alone.
 - `tool_result` adds Morph metadata such as provider and base URL.
 - `model_select` tracks the active model context window.
 - `session_before_compact` runs Morph compaction before Pi falls back to its normal compactor, so automatic compaction stays Morph-first while preserving Pi as the safety net whenever `autoCompactEnabled` is on.
+- Proactive auto compaction is scheduled internally from `message_end`; it no longer relies on injecting an internal slash command into the conversation.
 - When `autoCompactEnabled` is off, `session_before_compact` skips Morph and leaves automatic compaction to Pi.
 - When `statsDashboard.enabled` is on, tool results and Morph compaction activity are also appended to the JSONL stats log.
 - `/morph-compact` uses the same hook-based path and always requires Morph compaction instead of silently falling back to Pi.

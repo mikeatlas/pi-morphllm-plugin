@@ -164,6 +164,9 @@ function buildDefaultJsonConfig() {
 		compactContextThreshold: 0.85,
 		compactPreserveRecent: 1,
 		compactRatio: 0.3,
+		compactQuery: "Keep the current user task, accepted constraints, recent decisions, file/code context, tool outputs, and next actionable steps. Remove greetings, repetition, and irrelevant detours.",
+		compactIncludeMarkers: true,
+		compactIncludeLineRanges: true,
 		timeoutMs: DEFAULT_TIMEOUT_MS,
 		warpGrepTimeoutMs: DEFAULT_WARPGREP_TIMEOUT_MS,
 		compactTimeoutMs: DEFAULT_COMPACT_TIMEOUT_MS,
@@ -307,6 +310,12 @@ export function getMorphConfig(cwd = process.cwd()) {
 		),
 		compactPreserveRecent: parseNumberValue(json.compactPreserveRecent, 1),
 		compactRatio: parseNumberValue(json.compactRatio, 0.3),
+		compactQuery:
+			typeof json.compactQuery === "string" && json.compactQuery.trim().length > 0
+				? json.compactQuery.trim()
+				: "Keep the current user task, accepted constraints, recent decisions, file/code context, tool outputs, and next actionable steps. Remove greetings, repetition, and irrelevant detours.",
+		compactIncludeMarkers: parseBoolValue(json.compactIncludeMarkers, true),
+		compactIncludeLineRanges: parseBoolValue(json.compactIncludeLineRanges, true),
 		compactTokenLimit:
 			json.compactTokenLimit !== undefined
 				? parseNumberValue(json.compactTokenLimit, null)

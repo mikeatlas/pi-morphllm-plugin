@@ -1,7 +1,7 @@
 import { mkdtemp, readFile as readFileFs, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { withFileMutationQueue } from "@mariozechner/pi-coding-agent";
 import { Text } from "@mariozechner/pi-tui";
 import { Type } from "typebox";
@@ -37,6 +37,7 @@ import {
 	compactThresholdToChars,
 	estimateCharsFromMessages,
 	formatWarpGrepResult,
+	formatWarpGrepStep,
 	normalizeCodeEditInput,
 } from "./utils.js";
 
@@ -310,7 +311,8 @@ function formatResultHeadline(result, options) {
 
 function renderMorphResult(result, options, theme) {
 	if (options.isPartial) {
-		return new Text(theme.fg("warning", "Morph working..."), 0, 0);
+		const partialText = summarizeResultText(result) || "Morph working...";
+		return new Text(theme.fg("warning", partialText), 0, 0);
 	}
 
 	const details = result.details || {};
@@ -424,6 +426,14 @@ function buildClientUnavailableError(clients, fallbackHint) {
 		return `Morph SDK unavailable: ${clients.loadError}${fallbackHint ? ` Fallback: ${fallbackHint}` : ""}`;
 	}
 	return `MORPH_API_KEY not configured.${fallbackHint ? ` Fallback: ${fallbackHint}` : ""}`;
+}
+
+function hasRipgrepAvailable() {
+	const result = spawnSync("rg", ["--version"], {
+		stdio: "ignore",
+		shell: false,
+	});
+	return result.status === 0;
 }
 
 function buildMorphFastApplyTool(config, clients) {
@@ -605,6 +615,11 @@ function buildWarpGrepTool(config, clients) {
 					),
 				);
 			}
+			if (!hasRipgrepAvailable()) {
+				return errorResult(
+					"WarpGrep local search requires ripgrep (`rg`) to be installed and available on PATH. Fallback: use bash with rg and then read matching files.",
+				);
+			}
 
 			try {
 				const selectedWarpGrep = clients.warpGrep.withSelectedApiKey?.();
@@ -622,6 +637,15 @@ function buildWarpGrepTool(config, clients) {
 						result = next.value;
 						break;
 					}
+					_onUpdate?.(
+						textResult(formatWarpGrepStep(next.value), {
+							provider: "morph",
+							baseUrl: config.baseUrl,
+							searchTerm: params.search_term,
+							apiKey: selectedWarpGrep?.apiKey || null,
+							streaming: true,
+						}),
+					);
 				}
 
 				return textResult(formatWarpGrepResult(result), {
@@ -706,11 +730,30 @@ function buildWarpGrepGithubTool(config, clients) {
 			try {
 				const selectedWarpGrep = clients.warpGrep.withSelectedApiKey?.();
 				const warpGrepClient = selectedWarpGrep?.client || clients.warpGrep;
-				const result = await warpGrepClient.searchGitHub({
+				const stream = warpGrepClient.searchGitHub({
 					searchTerm: params.search_term,
 					github: locator.repo,
 					branch: params.branch,
+					streamSteps: true,
 				});
+				let result;
+				for (;;) {
+					const next = await stream.next();
+					if (next.done) {
+						result = next.value;
+						break;
+					}
+					_onUpdate?.(
+						textResult(formatWarpGrepStep(next.value), {
+							provider: "morph",
+							baseUrl: config.baseUrl,
+							repository: locator.repo,
+							searchTerm: params.search_term,
+							apiKey: selectedWarpGrep?.apiKey || null,
+							streaming: true,
+						}),
+					);
+				}
 
 				if (!result.success) {
 					const suggestions = await fetchGitHubRepoSuggestions(
@@ -822,19 +865,56 @@ function queueAutoCompactContinue(pi, ctx, prompt = "continue") {
 	}
 }
 
-function scheduleProactiveCompact(pi, state) {
+async function runAutoCompactInternal(pi, ctx, state, updateFooterStatus = () => {}) {
+	state.scheduled = false;
+	state.inFlight = true;
+	state.compactionInProgress = true;
+	state.lastAttemptAt = Date.now();
+	updateFooterStatus(ctx);
+	let settled = false;
+	await new Promise((resolve) => {
+		const maybePromise = ctx.compact({
+			onComplete: () => {
+				settled = true;
+				finishAutoCompactAttempt(state, "complete");
+				updateFooterStatus(ctx);
+				queueAutoCompactContinue(pi, ctx, "continue the previous task");
+				resolve();
+			},
+			onError: () => {
+				settled = true;
+				finishAutoCompactAttempt(state, "skip");
+				updateFooterStatus(ctx);
+				resolve();
+			},
+		});
+		if (maybePromise && typeof maybePromise.then === "function") {
+			maybePromise.finally(() => {
+				if (!settled) resolve();
+			});
+			return;
+		}
+		queueMicrotask(() => {
+			if (!settled) resolve();
+		});
+	});
+	if (!settled) {
+		finishAutoCompactAttempt(state, "skip");
+		updateFooterStatus(ctx);
+	}
+}
+
+function scheduleProactiveCompact(pi, state, ctx, updateFooterStatus = () => {}) {
 	if (state.scheduled || state.compactionInProgress || state.inFlight) return false;
 	state.scheduled = true;
-	try {
-		pi.sendUserMessage("/morph-auto-compact-run", {
-			deliverAs: "steer",
-			triggerTurn: true,
+	queueMicrotask(() => {
+		runAutoCompactInternal(pi, ctx, state, updateFooterStatus).catch(() => {
+			state.scheduled = false;
+			finishAutoCompactAttempt(state, "skip");
+			updateFooterStatus(ctx);
 		});
-		return true;
-	} catch {
-		state.scheduled = false;
-		return false;
-	}
+	});
+	return true;
 }
 
 function shouldRearmAutoCompact(state, charCount, threshold) {
@@ -998,8 +1078,11 @@ async function runMorphCompaction(
 		const compactClient = selectedCompact?.client || clients.compact;
 		const result = await compactClient.compact({
 			messages: compactInput,
+			query: config.compactQuery,
 			compressionRatio: config.compactRatio,
 			preserveRecent: 0,
+			includeMarkers: config.compactIncludeMarkers,
+			includeLineRanges: config.compactIncludeLineRanges,
 		});
 
 		const inputChars = compactInput.reduce(
@@ -1192,8 +1275,11 @@ async function probeMorphApi(config, clients) {
 	try {
 		const result = await clients.compact.compact({
 			input: "status probe",
+			query: config.compactQuery,
 			compressionRatio: 0.9,
 			preserveRecent: 0,
+			includeMarkers: config.compactIncludeMarkers,
+			includeLineRanges: config.compactIncludeLineRanges,
 		});
 		return typeof result?.output === "string"
 			? "ok"
@@ -1358,8 +1444,11 @@ async function runMorphSelfTest(config, clients, cwd) {
 					{ role: "user", content: "Please compact this short self-test message." },
 					{ role: "assistant", content: "This is a sample response used for Morph compact self-testing." },
 				],
+				query: config.compactQuery,
 				compressionRatio: 0.5,
 				preserveRecent: 0,
+				includeMarkers: config.compactIncludeMarkers,
+				includeLineRanges: config.compactIncludeLineRanges,
 			});
 			results.push(
 				typeof compactResult?.output === "string" ? "Compact: ok" : "Compact: failed (unexpected response shape)",
@@ -1628,8 +1717,7 @@ export default async function morphExtension(pi) {
 			return;
 		}
 
-		autoCompactState.lastAttemptAt = Date.now();
-		scheduleProactiveCompact(pi, autoCompactState);
+		scheduleProactiveCompact(pi, autoCompactState, ctx, setMorphFooterStatus);
 		setMorphFooterStatus(ctx);
 	});
 
@@ -1799,52 +1887,6 @@ export default async function morphExtension(pi) {
 			const message = formatSelfTestMessage(results);
 			if (ctx.hasUI) {
 				ctx.ui.notify(message, "info");
-			}
-		},
-	});
-
-	pi.registerCommand("morph-auto-compact-run", {
-		description: "Internal command used to run proactive Morph compaction and resume the session",
-		handler: async (_args, ctx) => {
-			const sessionKey = getSessionKey(ctx);
-			const autoCompactState =
-				autoCompactStates.get(sessionKey) || createAutoCompactState();
-			autoCompactStates.set(sessionKey, autoCompactState);
-			autoCompactState.scheduled = false;
-			autoCompactState.inFlight = true;
-			autoCompactState.compactionInProgress = true;
-			autoCompactState.lastAttemptAt = Date.now();
-			setMorphFooterStatus(ctx);
-			let settled = false;
-			await new Promise((resolve) => {
-				const maybePromise = ctx.compact({
-					onComplete: () => {
-						settled = true;
-						finishAutoCompactAttempt(autoCompactState, "complete");
-						setMorphFooterStatus(ctx);
-						queueAutoCompactContinue(pi, ctx, "continue the previous task");
-						resolve();
-					},
-					onError: () => {
-						settled = true;
-						finishAutoCompactAttempt(autoCompactState, "skip");
-						setMorphFooterStatus(ctx);
-						resolve();
-					},
-				});
-				if (maybePromise && typeof maybePromise.then === "function") {
-					maybePromise.finally(() => {
-						if (!settled) resolve();
-					});
-					return;
-				}
-				queueMicrotask(() => {
-					if (!settled) resolve();
-				});
-			});
-			if (!settled) {
-				finishAutoCompactAttempt(autoCompactState, "skip");
-				setMorphFooterStatus(ctx);
 			}
 		},
 	});

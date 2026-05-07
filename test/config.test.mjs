@@ -108,7 +108,11 @@ test("prefers global ~/.pi/agent/morph.json over project files", async () => {
 		assert.equal(config.statsDashboard.enabled, false);
 		assert.equal(config.statsDashboard.host, "127.0.0.1");
 		assert.equal(config.statsDashboard.port, 47631);
+		assert.equal(config.statsDashboard.autoOpen, true);
 		assert.equal(config.statsDashboard.retentionDays, 30);
+		assert.equal(typeof config.compactQuery, "string");
+		assert.equal(config.compactIncludeMarkers, true);
+		assert.equal(config.compactIncludeLineRanges, true);
 		assert.equal(
 			config.configPath,
 			path.join(tempHome, ".pi", "agent", "morph.json"),
@@ -150,6 +154,9 @@ test("loads config from .pi/morph.json when global config is absent", async () =
 		assert.equal(config.routing.codebaseSearchMode, "force");
 		assert.equal(config.routing.githubSearchMode, "force");
 		assert.equal(config.statsDashboard.enabled, false);
+		assert.equal(typeof config.compactQuery, "string");
+		assert.equal(config.compactIncludeMarkers, true);
+		assert.equal(config.compactIncludeLineRanges, true);
 		assert.equal(config.configPath, path.join(tempDir, ".pi", "morph.json"));
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;
@@ -217,7 +224,38 @@ test("ensureMorphConfigFile creates global config by default", async () => {
 		assert.equal(json.routing.githubSearchMode, "force");
 		assert.equal(json.statsDashboard.enabled, false);
 		assert.equal(json.statsDashboard.port, 47631);
+		assert.equal(json.statsDashboard.autoOpen, true);
 		assert.equal(json.statsDashboard.retentionDays, 30);
+		assert.equal(typeof json.compactQuery, "string");
+		assert.equal(json.compactIncludeMarkers, true);
+		assert.equal(json.compactIncludeLineRanges, true);
+	} finally {
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempDir, { recursive: true, force: true });
+	}
+});
+
+test("parses compact query and marker toggles from config", async () => {
+	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-config-"));
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const previousHome = process.env.HOME;
+	process.env.HOME = tempHome;
+	await writeFile(
+		path.join(tempDir, "morph.config.json"),
+		JSON.stringify({
+			compactQuery: "Keep auth and current task only",
+			compactIncludeMarkers: false,
+			compactIncludeLineRanges: false,
+		}),
+		"utf8",
+	);
+	try {
+		const config = await loadConfig(tempDir);
+		assert.equal(config.compactQuery, "Keep auth and current task only");
+		assert.equal(config.compactIncludeMarkers, false);
+		assert.equal(config.compactIncludeLineRanges, false);
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;
 		else process.env.HOME = previousHome;
@@ -302,6 +340,7 @@ test("statsDashboard config is parsed from JSON config", async () => {
 				host: "0.0.0.0",
 				port: 49001,
 				token: "stable-token",
+				autoOpen: false,
 				storagePath: "./stats.jsonl",
 				retentionDays: 15,
 			},
@@ -319,6 +358,7 @@ test("statsDashboard config is parsed from JSON config", async () => {
 		assert.equal(config.statsDashboard.host, "0.0.0.0");
 		assert.equal(config.statsDashboard.port, 49001);
 		assert.equal(config.statsDashboard.token, "stable-token");
+		assert.equal(config.statsDashboard.autoOpen, false);
 		assert.equal(config.statsDashboard.storagePath, path.join(tempDir, "stats.jsonl"));
 		assert.equal(config.statsDashboard.retentionDays, 15);
 	} finally {

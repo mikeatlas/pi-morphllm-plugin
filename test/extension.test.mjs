@@ -917,9 +917,8 @@ test("message_end schedules internal proactive auto compact after threshold is c
 			ctx,
 		);
 
-		assert.deepEqual(sentMessages, [
-			{ content: "/morph-auto-compact-run", options: { deliverAs: "steer", triggerTurn: true } },
-		]);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.deepEqual(sentMessages, []);
 	} finally {
 		process.chdir(previousCwd);
 		if (previousHome === undefined) delete process.env.HOME;
@@ -929,7 +928,7 @@ test("message_end schedules internal proactive auto compact after threshold is c
 	}
 });
 
-test("morph-auto-compact-run compacts and queues resume follow-up", async () => {
+test("proactive auto compact compacts and queues resume follow-up internally", async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
 	const previousHome = process.env.HOME;
@@ -951,9 +950,9 @@ test("morph-auto-compact-run compacts and queues resume follow-up", async () => 
 		await extension(pi);
 
 		const sessionStart = pi.handlers.get("session_start");
-		const autoCompactRun = pi.commands.get("morph-auto-compact-run");
+		const messageEnd = pi.handlers.get("message_end");
 		assert.ok(sessionStart);
-		assert.ok(autoCompactRun);
+		assert.ok(messageEnd);
 
 		let compactCalls = 0;
 		const ctx = {
@@ -963,6 +962,12 @@ test("morph-auto-compact-run compacts and queues resume follow-up", async () => 
 			sessionManager: {
 				getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
 				getLeafId: () => "leaf-1",
+				getBranch: () => [
+					{
+						type: "message",
+						message: { role: "user", content: [{ type: "text", text: "x".repeat(6000) }] },
+					},
+				],
 			},
 			compact(options) {
 				compactCalls += 1;
@@ -972,7 +977,8 @@ test("morph-auto-compact-run compacts and queues resume follow-up", async () => 
 		};
 
 		await sessionStart({}, ctx);
-		await autoCompactRun.handler("", ctx);
+		await messageEnd({ message: { role: "assistant" } }, ctx);
+		await new Promise((resolve) => setTimeout(resolve, 0));
 
 		assert.equal(compactCalls, 1);
 		assert.deepEqual(sentMessages, [
@@ -987,7 +993,7 @@ test("morph-auto-compact-run compacts and queues resume follow-up", async () => 
 	}
 });
 
-test("morph-auto-compact-run does not queue continue when pending messages already exist", async () => {
+test("proactive auto compact does not queue continue when pending messages already exist", async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
 	const previousHome = process.env.HOME;
@@ -1009,9 +1015,9 @@ test("morph-auto-compact-run does not queue continue when pending messages alrea
 		await extension(pi);
 
 		const sessionStart = pi.handlers.get("session_start");
-		const autoCompactRun = pi.commands.get("morph-auto-compact-run");
+		const messageEnd = pi.handlers.get("message_end");
 		assert.ok(sessionStart);
-		assert.ok(autoCompactRun);
+		assert.ok(messageEnd);
 
 		const ctx = {
 			hasUI: false,
@@ -1020,6 +1026,12 @@ test("morph-auto-compact-run does not queue continue when pending messages alrea
 			sessionManager: {
 				getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
 				getLeafId: () => "leaf-1",
+				getBranch: () => [
+					{
+						type: "message",
+						message: { role: "user", content: [{ type: "text", text: "x".repeat(6000) }] },
+					},
+				],
 			},
 			compact(options) {
 				options?.onComplete?.({ summary: "done" });
@@ -1028,7 +1040,8 @@ test("morph-auto-compact-run does not queue continue when pending messages alrea
 		};
 
 		await sessionStart({}, ctx);
-		await autoCompactRun.handler("", ctx);
+		await messageEnd({ message: { role: "assistant" } }, ctx);
+		await new Promise((resolve) => setTimeout(resolve, 0));
 
 		assert.deepEqual(followUps, []);
 	} finally {
@@ -1162,9 +1175,8 @@ test("message_end does not re-enter proactive auto compact scheduling while one 
 			ctx,
 		);
 
-		assert.deepEqual(sentMessages, [
-			{ content: "/morph-auto-compact-run", options: { deliverAs: "steer", triggerTurn: true } },
-		]);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.deepEqual(sentMessages, []);
 	} finally {
 		process.chdir(previousCwd);
 		if (previousHome === undefined) delete process.env.HOME;
@@ -1174,7 +1186,7 @@ test("message_end does not re-enter proactive auto compact scheduling while one 
 	}
 });
 
-test("morph-auto-compact-run recovers if ctx.compact resolves without callbacks", async () => {
+test("proactive auto compact recovers if ctx.compact resolves without callbacks", async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
 	const previousHome = process.env.HOME;
@@ -1196,10 +1208,8 @@ test("morph-auto-compact-run recovers if ctx.compact resolves without callbacks"
 		await extension(pi);
 
 		const sessionStart = pi.handlers.get("session_start");
-		const autoCompactRun = pi.commands.get("morph-auto-compact-run");
 		const messageEnd = pi.handlers.get("message_end");
 		assert.ok(sessionStart);
-		assert.ok(autoCompactRun);
 		assert.ok(messageEnd);
 
 		let compactCalls = 0;
@@ -1235,7 +1245,8 @@ test("morph-auto-compact-run recovers if ctx.compact resolves without callbacks"
 		};
 
 		await sessionStart({}, ctx);
-		await autoCompactRun.handler("", ctx);
+		await messageEnd({ message: { role: "assistant" } }, ctx);
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		assert.equal(compactCalls, 1);
 		assert.deepEqual(sentMessages, []);
 
@@ -1246,13 +1257,12 @@ test("morph-auto-compact-run recovers if ctx.compact resolves without callbacks"
 				{ message: { role: "assistant", content: [{ type: "text", text: "second" }] } },
 				ctx,
 			);
+			await new Promise((resolve) => setTimeout(resolve, 0));
 		} finally {
 			Date.now = originalNow;
 		}
 
-		assert.deepEqual(sentMessages, [
-			{ content: "/morph-auto-compact-run", options: { deliverAs: "steer", triggerTurn: true } },
-		]);
+		assert.deepEqual(sentMessages, []);
 	} finally {
 		process.chdir(previousCwd);
 		if (previousHome === undefined) delete process.env.HOME;

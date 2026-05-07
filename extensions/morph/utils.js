@@ -48,6 +48,64 @@ export function compactThresholdToChars(config, contextWindowTokens) {
 	);
 }
 
+function summarizeWarpGrepStepCall(name, args) {
+	switch (name) {
+		case "grep": {
+			const target = typeof args.path === "string" ? args.path : ".";
+			const pattern = typeof args.pattern === "string" ? args.pattern : "?";
+			return `Searching ${target} for \"${pattern}\"`;
+		}
+		case "read": {
+			const target = typeof args.path === "string" ? args.path : "file";
+			const range =
+				typeof args.start === "number" || typeof args.end === "number"
+					? ` (${args.start ?? "?"}-${args.end ?? "?"})`
+					: "";
+			return `Reading ${target}${range}`;
+		}
+		case "list_directory": {
+			const target = typeof args.path === "string" ? args.path : ".";
+			const depth = typeof args.maxDepth === "number" ? ` (depth ${args.maxDepth})` : "";
+			return `Listing ${target}${depth}`;
+		}
+		case "glob": {
+			const pattern = typeof args.pattern === "string" ? args.pattern : "*";
+			const target = typeof args.path === "string" ? args.path : ".";
+			return `Matching ${pattern} in ${target}`;
+		}
+		case "finish": {
+			return "Preparing final result";
+		}
+		default: {
+			const details = [];
+			if (typeof args.path === "string") details.push(`path=${args.path}`);
+			if (typeof args.pattern === "string") details.push(`pattern=${args.pattern}`);
+			return `${name}${details.length > 0 ? ` (${details.join(", ")})` : ""}`;
+		}
+	}
+}
+
+export function formatWarpGrepStep(step) {
+	if (!step || typeof step !== "object") {
+		return "WarpGrep working...";
+	}
+
+	const turnLabel = Number.isFinite(step.turn) ? `WarpGrep turn ${step.turn}` : "WarpGrep turn";
+	const toolCalls = Array.isArray(step.toolCalls) ? step.toolCalls : [];
+	if (toolCalls.length === 0) {
+		return `${turnLabel}: planning search...`;
+	}
+
+	const lines = [turnLabel];
+	for (const call of toolCalls) {
+		const name = typeof call?.name === "string" ? call.name : "tool";
+		const args = call?.arguments && typeof call.arguments === "object" ? call.arguments : {};
+		lines.push(`- ${summarizeWarpGrepStepCall(name, args)}`);
+	}
+
+	return lines.join("\n");
+}
+
 export function formatWarpGrepResult(result) {
 	if (!result.success) {
 		return `Search failed: ${result.error || "search returned no error details."}`;
@@ -124,10 +182,13 @@ export function buildMorphSystemRoutingHint(config) {
 
 	const lines = [MORPH_ROUTING_HINT_HEADER];
 	lines.push(
+		"- Always read the target file before choosing between native edit and morph_fastapply.",
+	);
+	lines.push(
 		"- Use native edit for small exact replacements and native write for brand new files.",
 	);
 	lines.push(
-		"- Use morph_fastapply for large files, multi-location edits, or whitespace-sensitive merges.",
+		"- Use morph_fastapply for large files, multi-location edits, or whitespace-sensitive merges after preparing marker-wrapped anchor snippets.",
 	);
 	lines.push(
 		"- If the model chooses a workable native tool anyway, allow it and continue instead of blocking.",
@@ -135,20 +196,23 @@ export function buildMorphSystemRoutingHint(config) {
 	if (config.fastApplyEnabled) {
 		if (editMode === "force") {
 			lines.push(
-				"- Force the strongest morph_fastapply-first guidance for suitable existing-file edits, but keep native edit and write available.",
+				"- Force the strongest morph_fastapply-first guidance for suitable existing-file edits, but only after the file has been read and anchor snippets are available; native edit and write remain available.",
 			);
 		} else if (editMode === "strong") {
 			lines.push(
-				"- Strongly prefer morph_fastapply for existing-file edits that are large, scattered, or whitespace-sensitive.",
+				"- Strongly prefer morph_fastapply for existing-file edits that are large, scattered, or whitespace-sensitive, but only after the file has been read and anchor snippets are available.",
 			);
 		} else {
 			lines.push(
-				"- Prefer morph_fastapply when an existing-file edit is large, scattered, or whitespace-sensitive.",
+				"- Prefer morph_fastapply when an existing-file edit is large, scattered, or whitespace-sensitive and anchor snippets are available.",
 			);
 		}
+		lines.push(
+			"- Never call morph_fastapply with feature-level intent alone; provide code_edit as marker-wrapped file snippets using // ... existing code ....",
+		);
 		if (fallbackEnabled) {
 			lines.push(
-				"- If morph_fastapply fails, fall back to native edit for small exact replacements or write for brand new files.",
+				"- If morph_fastapply lacks anchor context or fails, fall back to native edit for small exact replacements or write for brand new files.",
 			);
 		}
 		if (!config.allowReadonlyAgents) {
@@ -194,21 +258,25 @@ export function buildToolRuntimeNotes(toolName, config) {
 			const notes = [
 				"Relative paths resolve from the active Pi cwd.",
 				"Best for large files, multi-location edits, or whitespace-sensitive merges.",
+				"Read the target file first and prepare marker-wrapped anchor snippets before calling this tool.",
 				"Use native edit for small exact replacements and native write for new files.",
 			];
 			const editMode = config.routing?.editMode || "strong";
 			if (editMode === "force") {
 				notes.push(
-					"Routing mode applies the strongest morph_fastapply-first guidance for suitable existing-file edits, but native edit and write remain available.",
+					"Routing mode applies the strongest morph_fastapply-first guidance for suitable existing-file edits, but only after the file has been read and anchor snippets are available.",
 				);
 			} else if (editMode === "strong") {
 				notes.push(
-					"Routing mode strongly prefers morph_fastapply for suitable existing-file edits.",
+					"Routing mode strongly prefers morph_fastapply for suitable existing-file edits after the file has been read and anchor snippets are available.",
 				);
 			}
+			notes.push(
+				"Do not call this tool with feature-level intent alone; provide code_edit using // ... existing code ... markers.",
+			);
 			if (config.routing?.fallbackToNativeTools !== false) {
 				notes.push(
-					"If morph_fastapply fails, fall back to native edit for exact replacements or write for new files.",
+					"If morph_fastapply lacks anchor context or fails, fall back to native edit for exact replacements or write for new files.",
 				);
 			}
 			if (!config.allowReadonlyAgents) {
