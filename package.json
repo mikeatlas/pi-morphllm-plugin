@@ -39,10 +39,10 @@
       "./prompts/morph-tools.md"
     ],
     "skills": [
-      "./skills/morph-power-user.md",
-      "./skills/morph-reviewer.md",
-      "./skills/morph-glance-pr.md",
-      "./skills/morph-production-tester.md"
+      "./skills/morph-power-user",
+      "./skills/morph-reviewer",
+      "./skills/morph-glance-pr",
+      "./skills/morph-production-tester"
     ]
   },
   "scripts": {
