@@ -1,4 +1,5 @@
 ---
+name: morph-glance-pr
 description: Specialized skill for morph_glance_test_pr with PR-native browser verification, task formulation, and result interpretation guidance.
 ---
 

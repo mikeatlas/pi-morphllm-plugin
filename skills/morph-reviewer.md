@@ -1,4 +1,5 @@
 ---
+name: morph-reviewer
 description: Quality gate and validation layer for Morph tool outputs, focusing on safety, correctness, and appropriate tool usage.
 ---
 
