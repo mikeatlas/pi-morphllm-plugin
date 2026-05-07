@@ -19,6 +19,19 @@ Evaluate Morph tool results for quality, safety, and correctness. This skill act
 - When Morph tools fall back to native Pi tools
 - Before committing changes made via Morph tools
 
+## Quick Review Checklist
+
+After any Morph tool execution:
+
+- [ ] Tool choice was appropriate for the task
+- [ ] Input quality was sufficient (anchors, query, etc.)
+- [ ] Output matches stated intent
+- [ ] No unexpected side effects
+- [ ] Safety considerations addressed
+- [ ] Fallback was appropriate if triggered
+- [ ] Changes are reversible or approved
+- [ ] Tests should be run (if applicable)
+
 ## Review Dimensions
 
 ### FastApply Edit Quality
@@ -164,10 +177,139 @@ Evaluate Morph tool results for quality, safety, and correctness. This skill act
 - ✅ User was informed about fallback when relevant
 - ✅ Fallback succeeded where Morph failed
 
+## Severity Scoring System
+
+### Critical (Score: 10)
+
+**Characteristics:**
+- Security vulnerabilities introduced
+- Data loss possible
+- Production system breakage
+- Authentication/authorization bypassed
+
+**Action:** Immediate rollback and fix required
+
+**Examples:**
+- FastApply removed authentication check
+- Edit exposed sensitive credentials
+- Compaction removed critical security context
+
+### High (Score: 7-9)
+
+**Characteristics:**
+- Core functionality broken
+- Incorrect logic introduced
+- Major performance degradation
+- Unsafe code patterns
+
+**Action:** Fix before proceeding
+
+**Examples:**
+- FastApply broke main user flow
+- Search missed critical dependencies
+- Edit introduced memory leak
+
+### Medium (Score: 4-6)
+
+**Characteristics:**
+- Non-critical features broken
+- Poor code quality
+- Incomplete changes
+- Minor logic errors
+
+**Action:** Fix soon, can proceed with caution
+
+**Examples:**
+- FastApply missed related changes
+- Search returned incomplete results
+- Edit has formatting issues
+
+### Low (Score: 1-3)
+
+**Characteristics:**
+- Cosmetic issues
+- Minor inefficiencies
+- Documentation gaps
+- Style inconsistencies
+
+**Action:** Fix when convenient
+
+**Examples:**
+- FastApply has minor formatting inconsistency
+- Search could be more specific
+- Edit missing code comment
+
+### None (Score: 0)
+
+**Characteristics:**
+- No issues found
+- All checks passed
+- High quality output
+
+**Action:** Proceed with confidence
+
+## Automated Checks
+
+### FastApply Automated Checks
+
+**Syntax validation:**
+```javascript
+// Check if file parses without errors
+try {
+  parse(editedContent);
+  return { valid: true };
+} catch (error) {
+  return { valid: false, error: error.message };
+}
+```
+
+**Anchor uniqueness:**
+```javascript
+// Count occurrences of anchor in file
+const occurrences = countMatches(fileContent, anchorPattern);
+if (occurrences > 1) {
+  return { warning: "Anchor may be ambiguous" };
+}
+```
+
+**Change scope:**
+```javascript
+// Verify changes are within expected scope
+const changedLines = diff.split('\n').filter(l => l.startsWith('+') || l.startsWith('-'));
+if (changedLines.length > expectedLines * 1.5) {
+  return { warning: "More changes than expected" };
+}
+```
+
+### WarpGrep Automated Checks
+
+**Result count validation:**
+```javascript
+// Check if results are reasonable
+if (results.length === 0) {
+  return { warning: "No results found, query may be too specific" };
+}
+if (results.length > 100) {
+  return { warning: "Too many results, query may be too broad" };
+}
+```
+
+**File type coverage:**
+```javascript
+// Verify relevant file types are included
+const fileTypes = results.map(r => r.file.split('.').pop());
+const expectedTypes = ['js', 'jsx', 'ts', 'tsx'];
+const missing = expectedTypes.filter(t => !fileTypes.includes(t));
+if (missing.length > 0) {
+  return { warning: `Missing file types: ${missing.join(', ')}` };
+}
+```
+
 ## Review Actions
 
 ### When to Flag for Human Review
 
+**Critical issues:**
 - Security-sensitive changes (auth, permissions, data validation)
 - Destructive operations (file deletion, data removal)
 - Production configuration changes
@@ -175,45 +317,157 @@ Evaluate Morph tool results for quality, safety, and correctness. This skill act
 - Repeated Morph failures
 - Compaction removed critical context
 
+**Process:**
+1. Stop execution
+2. Present issue to user with severity score
+3. Show specific concerns
+4. Recommend action (rollback, fix, proceed with caution)
+5. Wait for explicit user approval
+
 ### When to Auto-Validate
 
+**Safe operations:**
 - Dry run previews (no actual changes)
 - Read-only operations (search, inspection)
 - Small, focused edits with good anchors
 - Changes in test files or documentation
 - Reversible local changes
 
+**Process:**
+1. Run automated checks
+2. Verify all checks pass
+3. Log validation for audit trail
+4. Proceed automatically
+
 ### When to Recommend Retry
 
+**Fixable issues:**
 - Anchor quality was poor
 - Search query was too vague
 - Compaction was too aggressive
 - Fallback could have been avoided with better input
 
-## Validation Checklist
+**Process:**
+1. Identify specific issue
+2. Suggest concrete improvement
+3. Offer to retry with adjustment
+4. Track retry attempts (max 2-3)
 
-After Morph tool execution:
+## Example Review Reports
 
-- [ ] Tool choice was appropriate for the task
-- [ ] Input quality was sufficient (anchors, query, etc.)
-- [ ] Output matches stated intent
-- [ ] No unexpected side effects
-- [ ] Safety considerations addressed
-- [ ] Fallback was appropriate if triggered
-- [ ] Changes are reversible or approved
-- [ ] Tests should be run (if applicable)
+### Example 1: FastApply Success
+
+```markdown
+## FastApply Review: src/auth/login.ts
+
+**Status:** ✅ PASS (Score: 0)
+**Tool Choice:** Appropriate (large file, multiple locations)
+**Anchor Quality:** Excellent (unique function signatures)
+**Completeness:** All intended changes applied
+**Safety:** No security concerns
+**Correctness:** Syntax valid, logic preserved
+
+**Recommendation:** Proceed with confidence. Run tests to verify.
+```
+
+### Example 2: FastApply Warning
+
+```markdown
+## FastApply Review: src/api/users.ts
+
+**Status:** ⚠️ WARNING (Score: 5)
+**Tool Choice:** Appropriate
+**Anchor Quality:** Fair (could be more specific)
+**Completeness:** Partial - missed related validation in line 89
+**Safety:** ⚠️ Modified data validation logic
+**Correctness:** Syntax valid
+
+**Issues:**
+- Anchor matched 2 locations (used first occurrence)
+- Related validation logic not updated
+
+**Recommendation:** 
+1. Review diff carefully
+2. Update validation logic at line 89
+3. Run tests before committing
+```
+
+### Example 3: FastApply Critical
+
+```markdown
+## FastApply Review: src/auth/middleware.ts
+
+**Status:** ❌ CRITICAL (Score: 10)
+**Tool Choice:** Inappropriate (should have used dry run first)
+**Anchor Quality:** Poor (generic markers)
+**Completeness:** Unknown
+**Safety:** 🚨 REMOVED AUTHENTICATION CHECK
+**Correctness:** Syntax valid but logic broken
+
+**Issues:**
+- Line 45: Authentication check removed
+- Line 67: Authorization bypass possible
+- Security vulnerability introduced
+
+**Recommendation:** 
+🚨 IMMEDIATE ROLLBACK REQUIRED
+1. Revert this change immediately
+2. Review intended changes
+3. Use dry run to preview
+4. Ensure auth logic is preserved
+```
+
+### Example 4: WarpGrep Review
+
+```markdown
+## WarpGrep Review: Authentication Implementation
+
+**Status:** ✅ PASS (Score: 0)
+**Query Quality:** Excellent (specific and targeted)
+**Result Relevance:** High (all results relevant)
+**Completeness:** Good (covered main patterns)
+**Interpretation:** Accurate
+
+**Results:**
+- Found 5 authentication implementations
+- Covered middleware, hooks, and utilities
+- No false positives
+
+**Recommendation:** Results validated. Proceed with analysis.
+```
 
 ## Integration with Power User Skill
 
 This skill complements `morph-power-user`:
-- Power User: strategic tool selection and execution
-- Reviewer: post-execution validation and quality gate
+- **Power User:** Strategic tool selection and execution
+- **Reviewer:** Post-execution validation and quality gate
 
-Use both together for high-confidence Morph workflows:
+**Combined workflow:**
 1. Power User guides tool selection and preparation
 2. Execute Morph tool
 3. Reviewer validates output quality
 4. Proceed or adjust based on review
+
+## Issue Prioritization
+
+### Priority Matrix
+
+| Severity | Safety Impact | Action |
+|----------|---------------|--------|
+| Critical | High | Block & rollback |
+| High | High | Block & fix |
+| High | Low | Fix before merge |
+| Medium | High | Fix before merge |
+| Medium | Low | Fix soon |
+| Low | Any | Fix when convenient |
+
+### Escalation Path
+
+1. **Automated checks** → Pass/warn/fail
+2. **Severity scoring** → 0-10 scale
+3. **Safety assessment** → High/low impact
+4. **Action determination** → Block/fix/proceed
+5. **User notification** → If score ≥ 7 or safety high
 
 ## Configuration Awareness
 
@@ -232,3 +486,6 @@ Adjust review criteria if user has different settings.
 - Fallback appropriateness validated: ✓
 - Search result quality assessed: ✓
 - Compaction effectiveness evaluated: ✓
+- Severity scored accurately: ✓
+- Automated checks executed: ✓
+- Issues prioritized correctly: ✓

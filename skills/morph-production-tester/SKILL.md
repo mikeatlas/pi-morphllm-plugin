@@ -19,532 +19,387 @@ Automatically test all buttons, forms, and interactive elements on a live site b
 - Periodic health checks on live sites
 - Validating staging environments
 
-## Workflow
+## Quick Start Workflow
 
-### Phase 1: Gather Context
+### Step 1: Gather Context
 
-**Ask the user:**
+Ask the user:
+1. **URL to test:** `https://example.com/dashboard`
+2. **Mode:** Automatic (AI explores) or Guided (user specifies focus)
 
-1. **What URL do you want to test?**
-   - Example: `https://example.com/dashboard`
-   - Example: `https://staging.example.com/products`
-   - Example: `http://localhost:3000/admin`
+### Step 2: Detect Route
 
-2. **What mode?**
-   - **Automatic** (default): AI analyzes code and tests everything found
-   - **Guided**: User specifies what to focus on
+Use `warpgrep_codebase_search` with framework-specific patterns:
 
-### Phase 2: Detect Route & Component
+```javascript
+// Next.js App Router
+"app/[route]/page"
 
-**Step 1: Find the route handler**
+// Next.js Pages Router
+"pages/[route]"
 
-Use `warpgrep_codebase_search` to locate which file handles the URL:
+// React Router
+"Route path=[route]"
 
-**For Next.js:**
-```
-warpgrep_codebase_search "pages directory app directory [url-path] Next.js routing"
-```
+// Vue Router
+"path: '[route]'"
 
-**For React Router:**
-```
-warpgrep_codebase_search "Route path=[url-path] component React Router"
+// Generic
+"[route] component"
 ```
 
-**For Vue Router:**
-```
-warpgrep_codebase_search "path: [url-path] component Vue Router"
-```
+### Step 3: Analyze Component
 
-**For other frameworks:**
-```
-warpgrep_codebase_search "[url-path] route handler component"
-```
+Once route found, read the component and search for:
+- Buttons: `"button onClick [component]"`
+- Forms: `"form onSubmit [component]"`
+- Inputs: `"input onChange [component]"`
+- Links: `"Link href [component]"`
+- Modals: `"modal dialog [component]"`
+- Auth: `"auth protected requireAuth [component]"`
 
-**Step 2: Read the component file**
+### Step 4: Handle Authentication
 
-Once the route is found, read the actual component file to understand its structure.
+If auth detected:
+- Ask for credentials (username, password, login URL)
+- Or skip and test as guest
+- Include login flow in test task
 
-### Phase 3: Analyze Interactive Elements
+### Step 5: Generate & Execute Test
 
-**Use `warpgrep_codebase_search` to find all interactive elements in the component:**
-
-**Find all buttons:**
+Build comprehensive task from analysis:
 ```
-warpgrep_codebase_search "button onClick [component-name]"
-```
-
-**Find all forms:**
-```
-warpgrep_codebase_search "form onSubmit input [component-name]"
-```
-
-**Find all inputs:**
-```
-warpgrep_codebase_search "input type= onChange [component-name]"
+Test [page] at [url]:
+1. [Auth flow if needed]
+2. Verify page loads
+3. Test buttons: [list with expected actions]
+4. Test forms: [list with validation]
+5. Test navigation: [list with destinations]
+6. Verify no console errors
 ```
 
-**Find all links:**
-```
-warpgrep_codebase_search "Link href onClick [component-name]"
-```
-
-**Find modals/dialogs:**
-```
-warpgrep_codebase_search "modal dialog open close [component-name]"
-```
-
-**Find dropdowns/selects:**
-```
-warpgrep_codebase_search "select dropdown onChange [component-name]"
-```
-
-### Phase 4: Detect Authentication Requirements
-
-**Use `warpgrep_codebase_search` to check if the page requires authentication:**
-
-```
-warpgrep_codebase_search "auth login protected requireAuth [component-name]"
-```
-
-**If authentication is found:**
-- Ask user: "This page requires authentication. Please provide:"
-  - Username/email
-  - Password
-  - Or: "Should I skip login and test as guest?"
-
-**If no authentication found:**
-- Proceed without credentials
-
-### Phase 5: Build Comprehensive Test Task
-
-**Based on code analysis, generate a single comprehensive test task:**
-
-**Template:**
-```
-Test [page-name] at [url]:
-
-1. Verify page loads without errors
-2. Test buttons: [list all buttons found with their labels/actions]
-3. Test forms: [list all forms with their fields]
-4. Test inputs: [list all input fields and their validation]
-5. Test navigation: [list all links and their destinations]
-6. Test interactive components: [list modals, dropdowns, etc.]
-7. Verify no console errors appear
-8. Confirm all critical elements are visible and functional
-
-Expected behaviors based on code analysis:
-- [Button X] should [action from handler analysis]
-- [Form Y] should validate [fields] and submit to [endpoint]
-- [Input Z] should accept [type] and show [validation message]
-```
-
-**Example generated task:**
-```
-Test dashboard page at https://example.com/dashboard:
-
-1. Verify dashboard loads and displays user stats
-2. Test buttons:
-   - "Export Data" button should trigger download
-   - "Refresh" button should reload stats
-   - "Settings" button should open settings modal
-3. Test forms:
-   - Search form with query input should filter results on submit
-4. Test inputs:
-   - Date range picker should accept date selection
-   - Filter dropdown should update table on change
-5. Test navigation:
-   - "Profile" link should navigate to /profile
-   - "Logout" link should clear session and redirect to /login
-6. Test interactive components:
-   - Settings modal should open/close properly
-   - Data table should support sorting by clicking column headers
-7. Verify no console errors
-8. Confirm all widgets load data correctly
-```
-
-### Phase 6: Execute Browser Test
-
-**Call `morph_browser_test_url` with the comprehensive task:**
-
+Execute with `morph_browser_test_url`:
 ```json
 {
   "url": "https://example.com/dashboard",
-  "task": "[generated comprehensive task from Phase 5]",
+  "task": "[generated task]",
   "recordVideo": true,
-  "maxSteps": 25
+  "maxSteps": 20
 }
 ```
 
-**Adjust `maxSteps` based on complexity:**
-- Simple page (< 5 interactions): `maxSteps: 12`
-- Medium page (5-10 interactions): `maxSteps: 20`
-- Complex page (> 10 interactions): `maxSteps: 30`
+### Step 6: Analyze & Report
 
-### Phase 7: Analyze Results
+Cross-reference failures with code using `warpgrep_codebase_search`, generate report with:
+- Status (PASS/FAIL/PARTIAL)
+- Passed/failed tests
+- Code references for failures
+- Actionable recommendations
 
-**After test completes:**
+## Framework Detection Patterns
 
-1. **Review test summary**
-   - Check overall status (success/failure)
-   - Review which interactions succeeded
-   - Identify which interactions failed
+### Next.js
 
-2. **Cross-reference with code**
-   - If a button failed, use `warpgrep_codebase_search` to find its handler
-   - Read the handler code to understand expected behavior
-   - Determine if failure is a bug or test issue
-
-3. **Check console errors**
-   - Review console errors from test summary
-   - Use `warpgrep_codebase_search` to find source of errors in code
-
-4. **Generate report** (see Reporting Format below)
-
-## Code Analysis Patterns
-
-### Pattern 1: Next.js App Router
-
+**App Router:**
 ```javascript
-// Find page component
-warpgrep_codebase_search "app/dashboard/page.tsx page.jsx Next.js"
-
-// Find server actions
-warpgrep_codebase_search "use server action dashboard"
-
-// Find client components
-warpgrep_codebase_search "use client dashboard"
+warpgrep_codebase_search "app/dashboard/page.tsx"
+warpgrep_codebase_search "use server use client dashboard"
 ```
 
-### Pattern 2: Next.js Pages Router
-
+**Pages Router:**
 ```javascript
-// Find page component
 warpgrep_codebase_search "pages/dashboard.tsx pages/dashboard/index.tsx"
-
-// Find API routes
 warpgrep_codebase_search "pages/api/dashboard"
 ```
 
-### Pattern 3: React SPA
+### React SPA
 
 ```javascript
-// Find route definition
-warpgrep_codebase_search "Route path=/dashboard component"
-
-// Find component
+warpgrep_codebase_search "Route path=/dashboard"
 warpgrep_codebase_search "Dashboard component export"
-
-// Find handlers
-warpgrep_codebase_search "onClick onSubmit Dashboard"
 ```
 
-### Pattern 4: Vue.js
+### Vue.js
 
 ```javascript
-// Find route
-warpgrep_codebase_search "path: '/dashboard' component Vue Router"
-
-// Find component
-warpgrep_codebase_search "Dashboard.vue template script"
-
-// Find methods
-warpgrep_codebase_search "methods: Dashboard.vue"
+warpgrep_codebase_search "path: '/dashboard' Vue Router"
+warpgrep_codebase_search "Dashboard.vue"
 ```
 
-## Element Detection Strategy
+### Dynamic Routes
+
+**Next.js dynamic:**
+```javascript
+warpgrep_codebase_search "[id] [slug] dynamic route"
+```
+
+**React Router params:**
+```javascript
+warpgrep_codebase_search "useParams :id :slug"
+```
+
+**Vue Router params:**
+```javascript
+warpgrep_codebase_search ":id :slug params"
+```
+
+## Element Extraction Strategy
 
 ### Buttons
 
-**What to find:**
-- Button text/label
-- Click handler function name
-- Expected action (from handler code)
+Extract from code:
+- Label/text
+- Handler function
+- Expected action
 
-**Search pattern:**
-```javascript
-warpgrep_codebase_search "button onClick [component-name]"
+Example:
+```jsx
+<button onClick={handleExport}>Export Data</button>
 ```
-
-**Extract from code:**
-- `<button onClick={handleSubmit}>Submit</button>` → Test "Submit" button
-- `<Button onClick={exportData}>Export</Button>` → Test "Export" button
+→ Test: "Click 'Export Data' button, verify download starts"
 
 ### Forms
 
-**What to find:**
-- Form fields (input, select, textarea)
-- Validation rules
-- Submit handler
-- API endpoint (if applicable)
-
-**Search pattern:**
-```javascript
-warpgrep_codebase_search "form onSubmit input [component-name]"
-```
-
-**Extract from code:**
+Extract:
 - Field names and types
-- Required fields
-- Validation patterns
+- Validation rules
 - Submit endpoint
-
-### Links
-
-**What to find:**
-- Link text
-- Destination URL
-- Navigation type (client-side vs full page)
-
-**Search pattern:**
-```javascript
-warpgrep_codebase_search "Link href a href [component-name]"
-```
-
-### Interactive Components
-
-**What to find:**
-- Modals/dialogs and their triggers
-- Dropdowns and their options
-- Tabs and their content
-- Accordions and their sections
-
-**Search pattern:**
-```javascript
-warpgrep_codebase_search "modal dialog dropdown select [component-name]"
-```
-
-## Authentication Detection
-
-### Check for Protected Routes
-
-```javascript
-warpgrep_codebase_search "protected route auth middleware requireAuth"
-```
-
-### Check for Login Requirements
-
-```javascript
-warpgrep_codebase_search "useAuth isAuthenticated login required [component-name]"
-```
-
-### If Authentication Found
-
-**Ask user:**
-```
-This page requires authentication. Please provide:
-1. Login URL (e.g., https://example.com/login)
-2. Username/email: [input]
-3. Password: [input]
-
-Or type "skip" to test without authentication.
-```
-
-**If credentials provided:**
-- First test login flow
-- Then test the target page
-
-**If skipped:**
-- Proceed with test, note that some features may be unavailable
-
-## Test Task Generation Rules
-
-### Rule 1: Be Specific
-
-❌ Bad: "Test all buttons"
-✅ Good: "Test 'Submit' button (should submit form), 'Cancel' button (should close modal), 'Delete' button (should show confirmation dialog)"
-
-### Rule 2: Include Expected Behavior
-
-❌ Bad: "Click the Export button"
-✅ Good: "Click 'Export Data' button and verify file download starts"
-
-### Rule 3: Test Validation
-
-❌ Bad: "Fill the form"
-✅ Good: "Fill form with valid data, verify submit succeeds. Then fill with invalid email, verify error message appears."
-
-### Rule 4: Test Error States
-
-Include tests for:
-- Empty required fields
-- Invalid input formats
-- Network errors (if detectable)
-- Permission errors
-
-### Rule 5: Verify Visual Feedback
-
-Include checks for:
-- Loading states
-- Success messages
 - Error messages
-- Disabled states
+
+Example:
+```jsx
+<form onSubmit={handleSubmit}>
+  <input name="email" type="email" required />
+  <input name="password" type="password" minLength={8} />
+</form>
+```
+→ Test: "Fill email and password (min 8 chars), submit, verify validation"
+
+### Authentication Flows
+
+**Detect patterns:**
+```javascript
+warpgrep_codebase_search "useAuth withAuth requireAuth protected"
+```
+
+**Handle end-to-end:**
+1. Navigate to login URL
+2. Fill credentials
+3. Submit and wait for redirect
+4. Then test target page
+
+**Example task with auth:**
+```
+1. Navigate to https://example.com/login
+2. Fill email: test@example.com, password: testpass123
+3. Click 'Login' button, wait for redirect to /dashboard
+4. Verify dashboard loads with user data
+5. Test dashboard features: [list]
+```
+
+## Dynamic Content Handling
+
+### SPA Navigation
+
+For client-side routing:
+```
+- Use "navigate to [path]" instead of "open URL"
+- Wait for route transition animations
+- Verify URL updates correctly
+```
+
+### Lazy-Loaded Components
+
+```
+- Wait for loading indicators to disappear
+- Verify content appears after load
+- Check for skeleton screens
+```
+
+### Infinite Scroll / Pagination
+
+```
+- Scroll to trigger load
+- Verify new items appear
+- Test "Load More" buttons
+```
+
+## Test Task Generation
+
+### Template
+
+```
+Test [page-name] at [url]:
+
+[If auth required:]
+1. Login at [login-url] with [credentials]
+2. Wait for redirect to [target-page]
+
+[Core tests:]
+3. Verify page loads without errors
+4. Test buttons:
+   - "[Button 1]" should [expected-action]
+   - "[Button 2]" should [expected-action]
+5. Test forms:
+   - Fill [fields], verify [validation], submit, expect [result]
+6. Test navigation:
+   - Click "[Link]", verify navigates to [destination]
+7. Test interactive components:
+   - Open [modal/dropdown], verify [behavior]
+8. Verify no console errors
+
+Expected behaviors from code:
+- [Specific expectations based on handler analysis]
+```
+
+### Complexity-Based maxSteps
+
+- Simple (< 5 interactions): `maxSteps: 12`
+- Medium (5-10 interactions): `maxSteps: 20`
+- Complex (> 10 interactions): `maxSteps: 30`
+- With auth flow: add +5 to maxSteps
+
+## Error Recovery
+
+### When Route Detection Fails
+
+1. Try broader search: `warpgrep_codebase_search "[url-path]"`
+2. Search for page title/heading
+3. Ask user for component file path
+4. Proceed with URL-only test (no code context)
+
+### When Component Analysis Fails
+
+1. Read file directly if path known
+2. Use generic test task without code-specific expectations
+3. Rely on visual inspection in browser test
+
+### When Browser Test Fails
+
+1. Check if deployment is ready (status code, loading time)
+2. Verify credentials if auth required
+3. Adjust maxSteps if timeout
+4. Retry with simplified task
+5. Cross-reference with code to identify bug vs test issue
 
 ## Reporting Format
 
-### Test Report Template
+### Concise Report Template
 
 ```markdown
-# Production Test Report
+# Test Report: [Page Name]
 
-**Page:** [Page Name]
-**URL:** [URL]
+**URL:** [url]
+**Status:** ✅ PASS / ❌ FAIL / ⚠️ PARTIAL
 **Date:** 2026-05-07
-**Status:** [PASS/FAIL/PARTIAL]
 
-## Code Analysis Summary
+## Summary
+- **Passed:** [N]/[Total]
+- **Failed:** [N]/[Total]
+- **Warnings:** [N]
 
-**Route Handler:** [file path]
-**Component:** [component name]
-**Interactive Elements Found:**
-- [N] buttons
-- [N] forms
-- [N] inputs
-- [N] links
-- [N] modals/dialogs
-- [N] dropdowns
+## Code Analysis
+- Route: `[file-path]`
+- Elements: [N] buttons, [N] forms, [N] inputs, [N] links
 
-## Test Results
+## Results
 
-### ✅ Passed Tests ([N]/[Total])
+### ✅ Passed
+- Page loads correctly
+- "Submit" button works
+- Form validation correct
+- Navigation links functional
 
-- ✅ Page loads without errors
-- ✅ "Submit" button triggers form submission
-- ✅ "Cancel" button closes modal
-- ✅ Search input filters results correctly
-- ✅ Navigation links work as expected
+### ❌ Failed
+- **"Export" button:** No download triggered
+  - Code: `src/Dashboard.tsx:45` - `handleExport`
+  - Fix: Check `/api/export` endpoint
 
-### ❌ Failed Tests ([N]/[Total])
-
-- ❌ "Export" button does not trigger download
-  - **Expected:** File download should start
-  - **Actual:** Button click has no effect
-  - **Code Reference:** `src/components/Dashboard.tsx:45` - `handleExport` function
-  - **Possible Cause:** API endpoint `/api/export` may be down or handler not connected
-
-- ❌ Email validation not working
-  - **Expected:** Invalid email should show error message
-  - **Actual:** Form submits with invalid email
-  - **Code Reference:** `src/components/ContactForm.tsx:23` - validation logic
-  - **Possible Cause:** Validation regex may be incorrect
-
-### ⚠️ Warnings ([N])
-
-- ⚠️ Console warning: "Deprecated API usage in DatePicker component"
-- ⚠️ Slow API response for user stats (> 3s)
+### ⚠️ Warnings
+- Slow API response (> 3s)
+- Console warning: deprecated API
 
 ## Recommendations
+1. Fix export endpoint connection
+2. Optimize API response time
+3. Update deprecated API usage
 
-1. **Fix Export Button:** Check API endpoint `/api/export` and verify handler connection
-2. **Fix Email Validation:** Review validation regex in ContactForm component
-3. **Address Console Warnings:** Update DatePicker to use current API
-4. **Optimize Stats API:** Investigate slow response time for user stats endpoint
-
-## Recording
-
-Video recording available: [recording URL from test result]
+**Recording:** [url]
 ```
 
 ## Integration with Other Skills
 
-**With `morph-power-user`:**
-- Use WarpGrep efficiently for code analysis
-- Read files strategically (component first, then handlers)
+### With morph-power-user
+- Leverage WarpGrep best practices
+- Use efficient file reading strategies
+- Apply fallback patterns when search fails
 
-**With `morph-reviewer`:**
-- Review test results for quality
-- Validate that code analysis was accurate
-- Assess whether failures are real bugs
+### With morph-reviewer
+- Apply review criteria to test results
+- Validate code analysis accuracy
+- Assess failure severity
 
 ## Common Scenarios
 
-### Scenario 1: Simple Landing Page
-
+### Scenario 1: Simple Page
 ```
 User: "Test https://example.com"
-
-AI:
-1. warpgrep_codebase_search "pages/index home landing"
-2. Read component file
-3. Find: 3 buttons, 1 form, 5 links
-4. Generate task: "Test homepage: verify hero section, test CTA buttons, test contact form, verify navigation links"
-5. Execute morph_browser_test_url
-6. Report results
+AI: Detect route → Find 3 buttons, 1 form → Generate task → Execute → Report
+Time: ~2 minutes
 ```
 
-### Scenario 2: Dashboard with Auth
-
+### Scenario 2: Auth-Protected Dashboard
 ```
 User: "Test https://example.com/dashboard"
-
-AI:
-1. warpgrep_codebase_search "dashboard route component"
-2. warpgrep_codebase_search "auth protected dashboard"
-3. Detect: Auth required
-4. Ask: "Please provide login credentials"
-5. User provides credentials
-6. Generate task: "Login first, then test dashboard features"
-7. Execute morph_browser_test_url
-8. Report results
+AI: Detect route → Find auth requirement → Ask credentials → Generate task with login → Execute → Report
+Time: ~3 minutes
 ```
 
-### Scenario 3: Complex Form Page
-
+### Scenario 3: Complex Multi-Step Form
 ```
 User: "Test https://example.com/checkout"
-
-AI:
-1. warpgrep_codebase_search "checkout route component"
-2. Read component
-3. Find: 1 multi-step form, 8 inputs, 3 buttons, validation logic
-4. warpgrep_codebase_search "checkout validation schema"
-5. Generate task: "Test checkout form: fill all fields, test validation, test step navigation, test submit"
-6. Execute morph_browser_test_url with maxSteps: 30
-7. Report results with validation details
+AI: Detect route → Find multi-step form → Analyze validation → Generate comprehensive task → Execute with maxSteps: 30 → Report
+Time: ~4 minutes
 ```
 
 ## Best Practices
 
 ### Before Testing
+- ✅ Use `warpgrep_codebase_search` for fast context
+- ✅ Read component to understand structure
+- ✅ Detect auth early
+- ✅ Estimate complexity for maxSteps
 
-- ✅ Always use `warpgrep_codebase_search` first (fast context)
-- ✅ Read component file to understand structure
-- ✅ Detect authentication requirements early
-- ✅ Estimate complexity for appropriate `maxSteps`
-
-### During Code Analysis
-
+### During Analysis
 - ✅ Search for specific patterns (button, form, input)
-- ✅ Extract element labels and expected behaviors
-- ✅ Identify validation rules and error states
-- ✅ Find API endpoints for data operations
+- ✅ Extract labels and expected behaviors
+- ✅ Identify validation and error states
+- ✅ Find API endpoints
 
-### During Test Execution
-
-- ✅ Use single comprehensive test (not multiple small tests)
-- ✅ Always record video for debugging
-- ✅ Include expected behaviors in task description
-- ✅ Test both success and error paths
+### During Execution
+- ✅ Single comprehensive test (not multiple)
+- ✅ Always record video
+- ✅ Include expected behaviors in task
+- ✅ Test success and error paths
 
 ### After Testing
-
 - ✅ Cross-reference failures with code
-- ✅ Provide specific recommendations with file references
-- ✅ Prioritize issues by severity
-- ✅ Include recording URL in report
+- ✅ Provide file references in recommendations
+- ✅ Prioritize by severity
+- ✅ Include recording URL
 
-## Configuration Awareness
+## Configuration Requirements
 
-This skill requires:
-- `browserUrlEnabled: true` for `morph_browser_test_url`
-- `warpgrepEnabled: true` for fast code analysis
-- `recordVideo: true` for all tests (debugging)
-- Appropriate `maxSteps` based on page complexity
+- `browserUrlEnabled: true`
+- `warpgrepEnabled: true`
+- `recordVideo: true`
+- Appropriate `maxSteps` based on complexity
 
 ## Success Metrics
 
 - Code analyzed before testing: ✓
 - All interactive elements identified: ✓
-- Comprehensive single test executed: ✓
-- Authentication detected and handled: ✓
+- Comprehensive test executed: ✓
+- Auth detected and handled: ✓
 - Failures cross-referenced with code: ✓
 - Actionable report generated: ✓

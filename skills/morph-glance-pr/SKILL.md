@@ -36,193 +36,47 @@ Before using `morph_glance_test_pr`:
    - You need owner/repo/prNumber information
    - PR must be accessible via GitHub API
 
-## Core Principles
+## Quick Start
 
-### Task Formulation
+### Basic Usage
 
-**Good tasks are:**
-- Specific about what to test
-- Focused on PR changes, not entire app
-- Clear about success criteria
-- Actionable for browser automation
-
-**Examples:**
-
-✅ **Good:**
-```json
-{
-  "task": "Focus on the new login form added in this PR. Verify the email and password fields are present, the submit button works, and error messages display correctly for invalid input."
-}
-```
-
-✅ **Good:**
-```json
-{
-  "task": "Test the updated checkout flow. Navigate to /checkout, verify the new payment method selector appears, and confirm the order summary shows the correct total."
-}
-```
-
-❌ **Bad:**
-```json
-{
-  "task": "Test the website"
-}
-```
-
-❌ **Bad:**
-```json
-{
-  "task": "Make sure everything works"
-}
-```
-
-### Task Scope
-
-**Focus on PR changes:**
-- Read the PR diff or description first
-- Identify what files/features changed
-- Target testing to those specific changes
-- Avoid testing unrelated functionality
-
-**Example workflow:**
-```
-1. Read PR context (title, description, changed files)
-2. Identify key changes (e.g., "new signup form", "updated pricing page")
-3. Formulate task focused on those changes
-4. Run morph_glance_test_pr with targeted task
-```
-
-### Environment Selection
-
-**Use `preferredEnvironment` when:**
-- Multiple deployments exist for the PR
-- You want to target a specific environment type
-- Default environment selection is ambiguous
-
-**Common values:**
-- `"preview"` — standard preview deployment
-- `"staging"` — staging environment
-- `"production"` — production deployment (rare for PRs)
-
-**Default behavior:**
-- Tool auto-selects the first successful deployment
-- Usually works fine for single-deployment PRs
-- Specify `preferredEnvironment` for multi-deployment PRs
-
-### Check Run vs PR Comment
-
-**Default: Check Run Only**
 ```json
 {
   "owner": "acme",
   "repo": "app",
   "prNumber": 42,
-  "task": "Test the new feature"
+  "task": "Focus on the new login form. Test email/password fields, submit button, and error validation."
 }
 ```
-- Creates/updates "Morph Preview Test" check run
-- Shows pass/fail status in PR checks
-- Includes summary and recording link
 
-**With PR Comment:**
+### With Environment Selection
+
 ```json
 {
   "owner": "acme",
   "repo": "app",
   "prNumber": 42,
-  "task": "Test the new feature",
+  "task": "Test the updated checkout flow",
+  "preferredEnvironment": "preview"
+}
+```
+
+### With PR Comment
+
+```json
+{
+  "owner": "acme",
+  "repo": "app",
+  "prNumber": 42,
+  "task": "Test critical payment integration changes",
   "postComment": true
 }
 ```
-- Also posts a PR comment with result
-- Includes recording preview
-- More visible to reviewers
-- Use for important PRs or when reviewers need to see the test
 
-**When to use `postComment: true`:**
-- High-visibility PRs
-- Complex UI changes that benefit from video preview
-- When reviewers are not checking CI status regularly
-- When test results need discussion in PR thread
+## Task Formulation
 
-**When to skip `postComment`:**
-- Routine PRs with standard CI checks
-- When PR is already comment-heavy
-- When check run status is sufficient
-- Automated testing workflows
+### Good Task Structure
 
-## Execution Patterns
-
-### Pattern 1: Standard PR Validation
-
-```
-1. Identify PR to test (owner/repo/prNumber)
-2. Read PR description or diff to understand changes
-3. Formulate focused task based on changes
-4. Run morph_glance_test_pr with default settings
-5. Review check run result
-6. Address failures if any
-```
-
-### Pattern 2: Multi-Environment PR
-
-```
-1. Identify PR with multiple deployments
-2. Determine which environment to test
-3. Run morph_glance_test_pr with preferredEnvironment
-4. Validate environment-specific behavior
-5. Optionally test other environments
-```
-
-### Pattern 3: High-Visibility PR
-
-```
-1. Identify critical PR (security, major feature, etc.)
-2. Read PR changes thoroughly
-3. Formulate comprehensive task
-4. Run morph_glance_test_pr with postComment: true
-5. Review recording and summary
-6. Discuss results in PR thread if needed
-```
-
-### Pattern 4: Iterative Testing
-
-```
-1. Run initial morph_glance_test_pr
-2. Review recording and identify issues
-3. Formulate refined task based on findings
-4. Run again with adjusted task
-5. Compare results
-```
-
-## Common Mistakes
-
-### ❌ Don't
-
-- Use generic tasks like "test the app"
-- Test unrelated functionality not changed in the PR
-- Skip reading PR context before testing
-- Use `morph_glance_test_pr` for non-PR URLs (use `morph_browser_test_url` instead)
-- Assume deployment is ready without checking PR status
-- Post comments on every PR (use check runs for routine tests)
-- Test before preview deployment succeeds
-
-### ✅ Do
-
-- Read PR diff or description first
-- Focus task on specific PR changes
-- Use clear, actionable task descriptions
-- Specify `preferredEnvironment` for multi-deployment PRs
-- Use `postComment: true` for high-visibility PRs
-- Review recording when test fails
-- Adjust task based on initial results
-- Verify deployment status before testing
-
-## Task Writing Guidelines
-
-### Structure
-
-**Good task structure:**
 1. **Context**: What feature/change to focus on
 2. **Actions**: What to do (navigate, click, fill, verify)
 3. **Validation**: What to check for success
@@ -262,6 +116,231 @@ Focus on the optimized image loading. Navigate to /gallery, scroll through the p
 Focus on the new payment integration. Navigate to /checkout, select the new payment method, enter test card details, submit, and verify the payment confirmation appears.
 ```
 
+### Task Quality Checklist
+
+- [ ] Specific to PR changes (not generic "test the app")
+- [ ] Includes navigation steps
+- [ ] Defines expected outcomes
+- [ ] Tests both success and error cases
+- [ ] Mentions visual feedback to verify
+
+## Environment Selection
+
+### When to Use preferredEnvironment
+
+**Use when:**
+- PR has multiple deployments
+- Need to target specific environment type
+- Default selection is ambiguous
+
+**Common values:**
+- `"preview"` — standard preview deployment (most common)
+- `"staging"` — staging environment
+- `"production"` — production deployment (rare for PRs)
+
+**Default behavior:**
+- Tool auto-selects first successful deployment
+- Works fine for single-deployment PRs
+
+## Check Run vs PR Comment
+
+### Check Run Only (Default)
+
+**When to use:**
+- Routine PRs with standard CI checks
+- Automated testing workflows
+- When check run status is sufficient
+
+**Benefits:**
+- Clean PR thread
+- Integrated with CI/CD status
+- Automatic updates on re-runs
+
+### With PR Comment (postComment: true)
+
+**When to use:**
+- High-visibility PRs
+- Complex UI changes needing video preview
+- Reviewers not checking CI status regularly
+- Test results need discussion
+
+**Benefits:**
+- More visible to reviewers
+- Recording preview in comment
+- Easier to discuss specific issues
+
+## Retry Strategies
+
+### When to Retry
+
+**Deployment not ready:**
+- Wait 30-60 seconds
+- Check deployment status
+- Retry with same task
+
+**Task too vague:**
+- Refine task to be more specific
+- Add explicit navigation steps
+- Include expected outcomes
+
+**Timing issues:**
+- Add wait steps in task
+- Increase implicit wait expectations
+- Mention loading states to wait for
+
+**Network issues:**
+- Retry immediately (transient)
+- Check deployment health
+- Verify preview URL is accessible
+
+### When NOT to Retry
+
+**Consistent failures:**
+- Recording shows actual bugs
+- Console errors indicate real issues
+- Behavior differs from expectations
+→ Investigate and fix the bug
+
+**Wrong test approach:**
+- Task tests wrong feature
+- Environment selection incorrect
+- Prerequisites not met
+→ Adjust approach, don't retry blindly
+
+## Handling Flaky Tests
+
+### Identify Flaky Tests
+
+**Signs:**
+- Passes sometimes, fails other times
+- Timing-dependent failures
+- Network-dependent failures
+- Animation/transition issues
+
+### Mitigation Strategies
+
+**1. Add explicit waits:**
+```
+Wait for loading spinner to disappear before clicking submit.
+```
+
+**2. Verify state before action:**
+```
+Verify the modal is fully open before clicking the confirm button.
+```
+
+**3. Test in sequence:**
+```
+First verify element is visible, then verify it's clickable, then click.
+```
+
+**4. Avoid race conditions:**
+```
+Wait for API response to complete before checking updated data.
+```
+
+**5. Handle animations:**
+```
+Wait for slide-in animation to finish before interacting with sidebar.
+```
+
+### Flaky Test Report
+
+When a test is flaky:
+1. Document the flakiness in PR comment
+2. Suggest adding explicit waits in code
+3. Recommend retry with adjusted task
+4. Consider if test is too timing-sensitive
+
+## Execution Patterns
+
+### Pattern 1: Standard PR Validation
+
+```
+1. Identify PR (owner/repo/prNumber)
+2. Read PR description/diff
+3. Formulate focused task
+4. Run morph_glance_test_pr
+5. Review check run
+6. Address failures
+```
+
+### Pattern 2: Multi-Environment PR
+
+```
+1. Identify PR with multiple deployments
+2. Determine target environment
+3. Run with preferredEnvironment
+4. Validate environment-specific behavior
+5. Optionally test other environments
+```
+
+### Pattern 3: High-Visibility PR
+
+```
+1. Identify critical PR
+2. Read changes thoroughly
+3. Formulate comprehensive task
+4. Run with postComment: true
+5. Review recording
+6. Discuss in PR thread
+```
+
+### Pattern 4: Iterative Testing
+
+```
+1. Run initial test
+2. Review recording
+3. Identify issues
+4. Refine task
+5. Run again
+6. Compare results
+```
+
+### Pattern 5: Flaky Test Recovery
+
+```
+1. Test fails unexpectedly
+2. Review recording for timing issues
+3. Adjust task with explicit waits
+4. Retry with refined task
+5. Document flakiness if persists
+```
+
+## CI/CD Integration
+
+### Automated PR Testing
+
+**Trigger on:**
+- PR opened
+- PR updated (new commits)
+- Deployment succeeded
+
+**Workflow:**
+```yaml
+# Example GitHub Actions
+on:
+  pull_request:
+    types: [opened, synchronize]
+  deployment_status:
+
+jobs:
+  test-preview:
+    if: github.event.deployment_status.state == 'success'
+    steps:
+      - name: Test PR Preview
+        run: |
+          pi -c "Use morph-glance-pr skill to test PR #${{ github.event.pull_request.number }}"
+```
+
+### Best Practices for CI
+
+- ✅ Wait for deployment success before testing
+- ✅ Use check runs (not comments) for automated tests
+- ✅ Set reasonable timeout (2-3 minutes)
+- ✅ Retry once on failure (handle transient issues)
+- ✅ Post comment only on persistent failures
+
 ## Interpreting Results
 
 ### Success Indicators
@@ -269,49 +348,117 @@ Focus on the new payment integration. Navigate to /checkout, select the new paym
 - ✅ Check run status: "success"
 - ✅ Summary describes expected behavior
 - ✅ Recording shows correct UI state
-- ✅ No console errors in recording
+- ✅ No console errors
 - ✅ All validation steps passed
 
 ### Failure Indicators
 
 - ❌ Check run status: "failure"
-- ❌ Summary describes errors or unexpected behavior
-- ❌ Recording shows broken UI or missing elements
-- ❌ Console errors visible in recording
+- ❌ Summary describes errors
+- ❌ Recording shows broken UI
+- ❌ Console errors visible
 - ❌ Validation steps failed
 
-### When to Retry
+### Severity Assessment
 
-- Deployment was not fully ready
-- Task was too vague or broad
-- Network issues during test
-- Timing issues (elements not loaded)
+**Critical (Block merge):**
+- Core functionality broken
+- Security issues visible
+- Data loss possible
+- Complete feature failure
 
-### When to Investigate
+**High (Fix before merge):**
+- Important features broken
+- Poor user experience
+- Console errors present
+- Partial feature failure
 
-- Consistent failures across retries
-- Recording shows actual bugs
-- Console errors indicate real issues
-- Behavior differs from expectations
+**Medium (Fix soon):**
+- Minor UI issues
+- Non-critical features broken
+- Performance degradation
+- Cosmetic problems
+
+**Low (Nice to fix):**
+- Minor cosmetic issues
+- Edge case failures
+- Non-blocking warnings
+
+## Common Mistakes
+
+### ❌ Don't
+
+- Use generic tasks like "test the app"
+- Test unrelated functionality
+- Skip reading PR context
+- Use for non-PR URLs (use `morph_browser_test_url`)
+- Assume deployment is ready
+- Post comments on every PR
+- Test before deployment succeeds
+- Retry blindly without adjusting task
+
+### ✅ Do
+
+- Read PR diff/description first
+- Focus on specific PR changes
+- Use clear, actionable tasks
+- Specify `preferredEnvironment` when needed
+- Use `postComment` for high-visibility PRs
+- Review recording on failures
+- Adjust task based on results
+- Verify deployment status first
+- Handle flaky tests appropriately
+
+## Multi-Page Flow Testing
+
+### Complex User Journeys
+
+**Example: Checkout flow**
+```
+Focus on the updated checkout flow in this PR.
+1. Navigate to /products, add item to cart
+2. Click cart icon, verify item appears
+3. Click 'Checkout', verify redirect to /checkout
+4. Fill shipping form (name, address, city, zip)
+5. Click 'Continue to Payment'
+6. Verify payment form appears with new payment method selector
+7. Select new payment method, verify form updates
+8. Fill test card details
+9. Click 'Place Order'
+10. Verify order confirmation page with order number
+```
+
+**Tips for multi-page flows:**
+- Number steps clearly
+- Verify each transition
+- Include expected outcomes per step
+- Test data persistence across pages
+- Verify back button behavior
 
 ## Integration with Other Skills
 
-**With `morph-power-user`:**
+### With morph-power-user
 - Use WarpGrep to understand PR changes
 - Read changed files before formulating task
-- Use FastApply to fix issues found in testing
+- Use FastApply to fix issues found
 
-**With `morph-reviewer`:**
+### With morph-reviewer
 - Review test results for quality
-- Validate that task matched PR changes
-- Assess whether failures are real bugs or test issues
+- Validate task matched PR changes
+- Assess failure severity
+- Determine if failures are bugs or test issues
+
+### With morph-production-tester
+- Use similar task formulation patterns
+- Apply code analysis techniques
+- Cross-reference with codebase
 
 ## Configuration Awareness
 
 This skill assumes:
 - `glancePrEnabled: true` in Morph config
-- `glanceTimeoutMs: 120000` (2 minutes) for recording completion
-- Morph GitHub App installed for target repository
+- `glanceTimeoutMs: 120000` (2 minutes) for recording
+- Morph GitHub App installed for repository
 
 Check with `/morph_status` if tool is unavailable.
 
@@ -322,5 +469,7 @@ Check with `/morph_status` if tool is unavailable.
 - Appropriate environment selected: ✓
 - Check run vs comment choice justified: ✓
 - Results interpreted correctly: ✓
-- Recording reviewed when test fails: ✓
+- Recording reviewed on failures: ✓
 - Retries used appropriately: ✓
+- Flaky tests handled properly: ✓
+- Severity assessed accurately: ✓

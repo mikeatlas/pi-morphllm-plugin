@@ -74,6 +74,14 @@ function calculateTotal(items) {
 - Avoid generic markers like `// ... existing code ...` at the start
 - Use distinctive variable names, comments, or structure as anchors
 
+**Anchor Quality Metrics:**
+
+| Metric | Good | Fair | Poor |
+|--------|------|------|------|
+| Uniqueness | 1 match | 2-3 matches | 4+ matches |
+| Context lines | 3+ distinctive | 2 distinctive | 1 or generic |
+| Specificity | Function signature | Variable name | Generic comment |
+
 ### WarpGrep Usage
 
 **Use `warpgrep_codebase_search` when:**
@@ -128,6 +136,295 @@ function calculateTotal(items) {
 4. Use morph_fastapply or native edit based on change size
 ```
 
+### Pattern 4: Multi-File Coordination
+
+```
+1. warpgrep_codebase_search "find all files importing module X"
+2. Create change plan (list files and changes)
+3. For each file:
+   a. Read file
+   b. morph_fastapply with dry_run: true
+   c. Review diff
+4. If all diffs look good:
+   a. Apply all changes
+   b. Run tests
+5. If any diff is wrong:
+   a. Adjust anchors for that file
+   b. Retry from step 3
+```
+
+## Real-World Code Examples
+
+### Example 1: Renaming Function Across Files
+
+**Scenario:** Rename `getUserData` to `fetchUserProfile` across 5 files
+
+**Good approach:**
+```javascript
+// Step 1: Find all usages
+warpgrep_codebase_search "getUserData function call import"
+
+// Step 2: For each file, use FastApply with good anchors
+// File: src/api/users.ts
+export async function getUserData(userId: string) {
+  // ... existing code ...
+}
+
+// File: src/components/Profile.tsx
+import { getUserData } from '../api/users';
+// ... existing code ...
+const data = await getUserData(user.id);
+```
+
+**Bad approach:**
+```javascript
+// Using generic anchors
+// ... existing code ...
+getUserData
+// ... existing code ...
+```
+
+### Example 2: Adding Validation to Multiple Forms
+
+**Scenario:** Add email validation to 3 form components
+
+**Good approach:**
+```javascript
+// Step 1: Find all form components
+warpgrep_codebase_search "form onSubmit email input"
+
+// Step 2: Read each component to understand structure
+// Step 3: Use FastApply with component-specific anchors
+
+// ContactForm.tsx
+const handleSubmit = (e: FormEvent) => {
+  e.preventDefault();
+  // ... existing code ...
+};
+
+// SignupForm.tsx
+function SignupForm() {
+  // ... existing code ...
+  const onSubmit = async (data: FormData) => {
+    // ... existing code ...
+  };
+}
+```
+
+### Example 3: Updating API Endpoints
+
+**Scenario:** Change API base URL from `/api/v1` to `/api/v2`
+
+**Good approach:**
+```javascript
+// Step 1: Find all API calls
+warpgrep_codebase_search "fetch axios /api/v1"
+
+// Step 2: Group by file and review
+// Step 3: Use FastApply with endpoint-specific anchors
+
+// api/client.ts
+const BASE_URL = '/api/v1';
+// ... existing code ...
+
+// services/users.ts
+fetch('/api/v1/users')
+// ... existing code ...
+```
+
+## Troubleshooting Guide
+
+### Issue: FastApply Matches Wrong Location
+
+**Symptoms:**
+- Diff shows unexpected file section
+- Changes applied to wrong function
+- Multiple similar patterns in file
+
+**Diagnosis:**
+```javascript
+// Check anchor uniqueness
+warpgrep_codebase_search "[your-anchor-pattern] [filename]"
+// If multiple results, anchor is ambiguous
+```
+
+**Solution:**
+1. Add more distinctive context (function name, unique variable)
+2. Include line above and below the target
+3. Use class/module name in anchor
+4. Read file to find unique identifiers
+
+### Issue: FastApply Skips Some Changes
+
+**Symptoms:**
+- Diff shows fewer changes than expected
+- Some locations not modified
+- Partial application
+
+**Diagnosis:**
+- Review dry run diff carefully
+- Check if anchors exist in all target locations
+- Verify marker placement
+
+**Solution:**
+1. Ensure anchors are present in all target locations
+2. Use consistent anchor patterns
+3. Break into multiple FastApply calls if needed
+4. Verify file content hasn't changed since reading
+
+### Issue: WarpGrep Returns Too Many Results
+
+**Symptoms:**
+- 50+ results returned
+- Many irrelevant matches
+- Hard to identify relevant code
+
+**Diagnosis:**
+- Query is too broad
+- Missing framework/library context
+- Searching for common terms
+
+**Solution:**
+1. Add more specific terms (function names, file paths)
+2. Include framework context ("React", "Vue", "Next.js")
+3. Narrow to specific file types
+4. Use multiple targeted searches instead of one broad search
+
+### Issue: WarpGrep Returns No Results
+
+**Symptoms:**
+- Zero results
+- Expected code not found
+- Query seems correct
+
+**Diagnosis:**
+- Query is too specific
+- Wrong terminology used
+- Code uses different naming convention
+
+**Solution:**
+1. Broaden search terms
+2. Try alternative terminology
+3. Search for related patterns
+4. Fall back to native `rg` with regex
+5. Ask user for hints about location
+
+### Issue: FastApply Fails After File Changed
+
+**Symptoms:**
+- FastApply worked before, fails now
+- Anchors no longer match
+- File was modified externally
+
+**Diagnosis:**
+- File content changed since last read
+- Git pull brought new changes
+- Another tool modified the file
+
+**Solution:**
+1. Re-read the file
+2. Update anchors based on current content
+3. Review what changed
+4. Adjust edit strategy if needed
+
+## Multi-File Refactoring Coordination
+
+### Strategy 1: Sequential (Safe)
+
+**When to use:**
+- Changes are independent
+- Each file can be tested separately
+- Low risk of conflicts
+
+**Process:**
+```
+For each file:
+  1. Read file
+  2. FastApply with dry_run
+  3. Review diff
+  4. Apply if good
+  5. Test
+  6. Move to next file
+```
+
+### Strategy 2: Batch (Efficient)
+
+**When to use:**
+- Changes are similar across files
+- High confidence in approach
+- Files are related
+
+**Process:**
+```
+1. Read all files
+2. FastApply dry_run for all
+3. Review all diffs together
+4. If all good, apply all
+5. Run comprehensive tests
+6. If any fail, rollback and use Sequential
+```
+
+### Strategy 3: Dependency-Ordered (Complex)
+
+**When to use:**
+- Changes have dependencies
+- Order matters (API → client)
+- Breaking changes involved
+
+**Process:**
+```
+1. Identify dependency order
+2. Start with lowest dependency (API, types)
+3. Apply and test
+4. Move up dependency chain
+5. Apply and test each level
+6. Final integration test
+```
+
+## Advanced Techniques
+
+### Technique 1: Anchor Validation
+
+Before applying FastApply, validate anchors:
+
+```javascript
+// Count occurrences
+warpgrep_codebase_search "[anchor-pattern] [filename]"
+
+// Expected: 1 result
+// If 0: anchor doesn't exist, adjust
+// If 2+: anchor is ambiguous, add more context
+```
+
+### Technique 2: Progressive Refinement
+
+For complex edits:
+
+```
+1. Start with broad WarpGrep search
+2. Narrow down to relevant files
+3. Read files to understand structure
+4. Create detailed change plan
+5. Apply changes incrementally
+6. Test after each increment
+```
+
+### Technique 3: Fallback Chaining
+
+When Morph tools fail:
+
+```
+1. Try morph_fastapply
+   ↓ (if fails)
+2. Adjust anchors and retry
+   ↓ (if still fails)
+3. Fall back to native edit
+   ↓ (if fails)
+4. Read file again and reassess
+   ↓ (if still fails)
+5. Ask user for guidance
+```
+
 ## Common Mistakes
 
 ### ❌ Don't
@@ -139,6 +436,7 @@ function calculateTotal(items) {
 - Provide entire file content when only changing a few lines
 - Use WarpGrep for exact file path lookups
 - Retry the same failing FastApply call without adjusting anchors
+- Apply changes to multiple files without testing incrementally
 
 ### ✅ Do
 
@@ -149,6 +447,8 @@ function calculateTotal(items) {
 - Use WarpGrep for exploratory questions
 - Adjust anchor context when FastApply fails
 - Verify changes after applying
+- Test after each file in multi-file refactoring
+- Validate anchor uniqueness before applying
 
 ## Fallback Strategy
 
@@ -187,3 +487,6 @@ Adjust behavior if user has different routing modes configured.
 - Fallback triggered when Morph tools fail: ✓
 - WarpGrep used for exploratory questions: ✓
 - Native tools used for exact lookups: ✓
+- Multi-file changes coordinated properly: ✓
+- Anchor uniqueness validated: ✓
+- Tests run after changes: ✓
