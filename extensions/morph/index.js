@@ -1,4 +1,4 @@
-import { mkdtemp, readFile as readFileFs, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile as readFileFs, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -40,8 +40,35 @@ import {
 	formatWarpGrepStep,
 	normalizeCodeEditInput,
 } from "./utils.js";
+import {
+	buildAutotestCodeSearchQuery,
+	buildAutotestExecutionPlan,
+	buildAutotestMarkdownReport,
+	buildAutotestJSONReport,
+	computeAutotestExitCode,
+	createAutotestContext,
+	mapAutotestToolResult,
+} from "./autotest.js";
+import {
+	buildRegistryEntryFromRemoteProfile,
+	createRemoteMorphProfile,
+	deleteRemoteMorphProfile,
+	ensureMorphProfileRegistryFile,
+	listMorphProfileRegistryEntries,
+	listRemoteMorphProfiles,
+	listRemoteMorphRepos,
+	loadMorphProfileRegistry,
+	mergeRemoteProfilesIntoRegistry,
+	removeProfileRegistryEntry,
+	resolveProfileExecution,
+	updateRemoteMorphProfile,
+	upsertProfileRegistryEntry,
+	saveMorphProfileRegistry,
+	fingerprintApiKey,
+} from "./profiles.js";
 
 const PLUGIN_VERSION = "0.1.9";
+const PRIVATE_HOSTNAME_RE = /(^|\.)localhost$|(^|\.)local$|(^|\.)internal$|(^|\.)home\.arpa$/i;
 
 function createApiKeySelector(config) {
 	const apiKeys = config.apiKeys || [];
@@ -142,8 +169,8 @@ function createRotatingMorphClient(ClientClass, buildOptions, selectApiKey) {
 		{
 			get(_target, prop) {
 				if (prop === "withSelectedApiKey") {
-					return () => {
-						const apiKey = selectApiKey();
+					return (preferredApiKey = null) => {
+						const apiKey = preferredApiKey || selectApiKey();
 						if (!apiKey) return null;
 						const client = new ClientClass(buildOptions(apiKey));
 						return { apiKey, client };
@@ -171,7 +198,8 @@ async function createClients(config) {
 	}
 
 	try {
-		const { CompactClient, MorphClient, WarpGrepClient } = await import(
+		const testClients = globalThis.__PI_MORPH_TEST_CLIENTS__;
+		const { CompactClient, MorphClient, WarpGrepClient } = testClients || await import(
 			"@morphllm/morphsdk"
 		);
 		const selectApiKey = createApiKeySelector(config);
@@ -226,8 +254,14 @@ function truncatePreview(text, maxLength = 96) {
 
 function renderMorphCall(label, args, theme) {
 	const path =
-		args?.target_filepath || args?.owner_repo || args?.github_url || "...";
-	const instructions = truncatePreview(args?.instructions);
+		args?.target_filepath ||
+		(args?.owner && args?.repo && args?.prNumber
+			? `${args.owner}/${args.repo}#${args.prNumber}`
+			: null) ||
+		args?.owner_repo ||
+		args?.github_url ||
+		"...";
+	const instructions = truncatePreview(args?.instructions || args?.task);
 	const lines = [
 		`${theme.fg("toolTitle", theme.bold(`${label} `))}${theme.fg("accent", path)}`,
 	];
@@ -421,6 +455,194 @@ function serializeMessageContent(content) {
 	return JSON.stringify(content);
 }
 
+const DEFAULT_COMPACT_TOKEN_LIMIT = 1_000_000;
+const DEFAULT_COMPACT_TOKEN_BUDGET_RATIO = 0.8;
+const ESTIMATED_CHARS_PER_TOKEN = 4;
+const MIN_COMPACT_CHUNK_MESSAGE_COUNT = 1;
+
+function estimateTokensFromText(text) {
+	if (!text) return 0;
+	return Math.ceil(String(text).length / ESTIMATED_CHARS_PER_TOKEN);
+}
+
+function estimateTokensFromCompactMessage(message) {
+	if (!message) return 0;
+	return estimateTokensFromText(message.content) + 12;
+}
+
+function getCompactTokenBudget(config) {
+	const configuredLimit = Number.isFinite(config.compactTokenLimit)
+		? config.compactTokenLimit
+		: DEFAULT_COMPACT_TOKEN_LIMIT;
+	return Math.max(
+		1,
+		Math.floor(configuredLimit * DEFAULT_COMPACT_TOKEN_BUDGET_RATIO),
+	);
+}
+
+function splitTextForCompaction(text, tokenBudget) {
+	if (!text) return [];
+	const maxChars = Math.max(
+		ESTIMATED_CHARS_PER_TOKEN,
+		tokenBudget * ESTIMATED_CHARS_PER_TOKEN,
+	);
+	if (text.length <= maxChars) return [text];
+
+	const chunks = [];
+	let start = 0;
+	while (start < text.length) {
+		let end = Math.min(text.length, start + maxChars);
+		if (end < text.length) {
+			const preferredBreak = Math.max(
+				text.lastIndexOf("\n\n", end),
+				text.lastIndexOf("\n", end),
+				text.lastIndexOf(" ", end),
+			);
+			if (preferredBreak > start) {
+				end = preferredBreak;
+			}
+		}
+		chunks.push(text.slice(start, end));
+		start = end;
+	}
+	return chunks.filter(Boolean);
+}
+
+function buildCompactInputChunks(compactInput, tokenBudget) {
+	const chunks = [];
+	let current = [];
+	let currentTokens = 0;
+
+	for (const message of compactInput) {
+		const messageTokens = estimateTokensFromCompactMessage(message);
+		if (messageTokens > tokenBudget) {
+			for (const part of splitTextForCompaction(message.content, tokenBudget)) {
+				const splitMessage = { role: message.role, content: part };
+				const splitTokens = estimateTokensFromCompactMessage(splitMessage);
+				if (
+					current.length > 0 &&
+					currentTokens + splitTokens > tokenBudget
+				) {
+					chunks.push(current);
+					current = [];
+					currentTokens = 0;
+				}
+				chunks.push([splitMessage]);
+			}
+			continue;
+		}
+
+		if (
+			current.length >= MIN_COMPACT_CHUNK_MESSAGE_COUNT &&
+			currentTokens + messageTokens > tokenBudget
+		) {
+			chunks.push(current);
+			current = [];
+			currentTokens = 0;
+		}
+
+		current.push(message);
+		currentTokens += messageTokens;
+	}
+
+	if (current.length > 0) {
+		chunks.push(current);
+	}
+
+	return chunks;
+}
+
+function isMorphCompactTooLargeError(error) {
+	const message = error instanceof Error ? error.message : String(error || "");
+	return /input too large|max\s+1000000|too many tokens|token limit|413/i.test(message);
+}
+
+export async function compactMessagesWithBudget(compactClient, compactInput, config) {
+	const tokenBudget = getCompactTokenBudget(config);
+	let chunks = buildCompactInputChunks(compactInput, tokenBudget);
+	if (chunks.length === 0) {
+		return { output: "", attempts: 0, chunkCount: 0, chunked: false };
+	}
+
+	let attempts = 0;
+	let chunked = chunks.length > 1;
+	let maxChunkTokens = tokenBudget;
+
+	while (true) {
+		try {
+			if (chunks.length === 1) {
+				attempts += 1;
+				const result = await compactClient.compact({
+					messages: chunks[0],
+					query: config.compactQuery,
+					compressionRatio: config.compactRatio,
+					preserveRecent: 0,
+					includeMarkers: config.compactIncludeMarkers,
+					includeLineRanges: config.compactIncludeLineRanges,
+				});
+				return {
+					output: result.output,
+					attempts,
+					chunkCount: 1,
+					chunked,
+				};
+			}
+
+			const summaries = [];
+			for (const chunk of chunks) {
+				attempts += 1;
+				const result = await compactClient.compact({
+					messages: chunk,
+					query: config.compactQuery,
+					compressionRatio: config.compactRatio,
+					preserveRecent: 0,
+					includeMarkers: config.compactIncludeMarkers,
+					includeLineRanges: config.compactIncludeLineRanges,
+				});
+				summaries.push({
+					role: "assistant",
+					content: result.output,
+				});
+			}
+
+			if (chunks.every((chunk) => chunk.length === 1)) {
+				return {
+					output: summaries.map((summary) => summary.content).join("\n\n"),
+					attempts,
+					chunkCount: chunks.length,
+					chunked: true,
+				};
+			}
+
+			const nextResult = await compactMessagesWithBudget(
+				compactClient,
+				summaries,
+				{
+					...config,
+					compactTokenLimit: maxChunkTokens,
+				},
+			);
+			return {
+				output: nextResult.output,
+				attempts: attempts + nextResult.attempts,
+				chunkCount: chunks.length,
+				chunked: true,
+			};
+		} catch (error) {
+			if (!isMorphCompactTooLargeError(error)) {
+				throw error;
+			}
+			const nextMaxChunkTokens = Math.max(1, Math.floor(maxChunkTokens / 2));
+			if (nextMaxChunkTokens === maxChunkTokens) {
+				throw error;
+			}
+			maxChunkTokens = nextMaxChunkTokens;
+			chunks = buildCompactInputChunks(compactInput, maxChunkTokens);
+			chunked = true;
+		}
+	}
+}
+
 function buildClientUnavailableError(clients, fallbackHint) {
 	if (clients.loadError) {
 		return `Morph SDK unavailable: ${clients.loadError}${fallbackHint ? ` Fallback: ${fallbackHint}` : ""}`;
@@ -434,6 +656,668 @@ function hasRipgrepAvailable() {
 		shell: false,
 	});
 	return result.status === 0;
+}
+
+function isPreviewDeployment(deployment) {
+	if (!deployment || deployment.state !== "success" || !deployment.url) {
+		return false;
+	}
+	const environment = String(deployment.environment || "").toLowerCase();
+	return ["preview", "staging", "deploy-preview", "development"].includes(
+		environment,
+	);
+}
+
+function selectPreviewDeployment(deployments, preferredEnvironment) {
+	if (!Array.isArray(deployments) || deployments.length === 0) return null;
+	const normalizedPreferred = preferredEnvironment?.trim()?.toLowerCase() || null;
+	if (normalizedPreferred) {
+		const exact = deployments.find(
+			(deployment) =>
+				String(deployment.environment || "").toLowerCase() === normalizedPreferred &&
+				deployment.state === "success" &&
+				deployment.url,
+		);
+		if (exact) return exact;
+	}
+	return (
+		deployments.find(isPreviewDeployment) ||
+		deployments.find((deployment) => deployment.state === "success" && deployment.url) ||
+		null
+	);
+}
+
+function formatRecordingLinks(recording, webp) {
+	if (!recording) return [];
+	const lines = [];
+	if (recording.videoUrl) lines.push(`Video: ${recording.videoUrl}`);
+	if (recording.networkUrl) lines.push(`Network: ${recording.networkUrl}`);
+	if (recording.consoleUrl) lines.push(`Console: ${recording.consoleUrl}`);
+	if (webp?.webpUrl) lines.push(`WebP: ${webp.webpUrl}`);
+	return lines;
+}
+
+function buildRecordingSummaryLines(recording, webp) {
+	const links = formatRecordingLinks(recording, webp);
+	return {
+		primaryVideoLine: recording?.videoUrl ? `Video URL: ${recording.videoUrl}` : null,
+		recordingLinks: links,
+	};
+}
+
+function buildGlanceCommentBody({ previewUrl, summary, webpUrl, recordingId }) {
+	const parts = [
+		"## Morph Preview Test",
+		previewUrl ? `**Preview URL:** ${previewUrl}` : null,
+		"",
+		"### Result",
+		summary || "Test completed.",
+		webpUrl ? `\n### Recording\n![Recording](${webpUrl})` : null,
+		recordingId
+			? `\n[View full session ->](https://morphllm.com/dashboard/browser-sessions/${recordingId})`
+			: null,
+		"\n---\n<sub>Automated testing by [Morph](https://morphllm.com)</sub>",
+	].filter(Boolean);
+	return parts.join("\n");
+}
+
+function buildCheckRunText({ pr, previewUrl, summary, recordingLinks, commentPosted }) {
+	return [
+		`PR: #${pr.number} - ${pr.title}`,
+		previewUrl ? `Preview URL: ${previewUrl}` : null,
+		summary ? `\nResult\n${summary}` : null,
+		recordingLinks.length ? `\nArtifacts\n${recordingLinks.map((line) => `- ${line}`).join("\n")}` : null,
+		commentPosted ? "\nPR comment: posted" : null,
+	].filter(Boolean).join("\n");
+}
+
+function isLocalOrPrivateTarget(rawUrl) {
+	if (typeof rawUrl !== "string" || rawUrl.trim().length === 0) {
+		return { invalid: true, reason: "missing URL" };
+	}
+
+	let parsed;
+	try {
+		parsed = new URL(rawUrl);
+	} catch {
+		return { invalid: true, reason: "invalid URL" };
+	}
+
+	const hostname = parsed.hostname.trim().toLowerCase();
+	if (!hostname) {
+		return { invalid: true, reason: "invalid hostname" };
+	}
+	if (PRIVATE_HOSTNAME_RE.test(hostname)) {
+		return { blocked: true, reason: `hostname ${hostname} is local-only` };
+	}
+	if (hostname === "0.0.0.0") {
+		return { blocked: true, reason: "0.0.0.0 is not reachable from Morph remote browsers" };
+	}
+	if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) {
+		const parts = hostname.split(".").map((part) => Number(part));
+		if (parts.some((part) => part < 0 || part > 255)) {
+			return { invalid: true, reason: `invalid IPv4 address ${hostname}` };
+		}
+		const [a, b] = parts;
+		if (
+			a === 10 ||
+			(a === 127) ||
+			(a === 169 && b === 254) ||
+			(a === 172 && b >= 16 && b <= 31) ||
+			(a === 192 && b === 168)
+		) {
+			return { blocked: true, reason: `private IPv4 address ${hostname} is not reachable from Morph remote browsers` };
+		}
+	}
+	if (hostname.includes(":")) {
+		const normalized = hostname.replace(/^\[|\]$/g, "");
+		if (normalized === "::1") {
+			return { blocked: true, reason: "IPv6 loopback ::1 is not reachable from Morph remote browsers" };
+		}
+		if (/^(?:fc|fd)/i.test(normalized) || /^(?:fe80:)/i.test(normalized)) {
+			return { blocked: true, reason: `private IPv6 address ${normalized} is not reachable from Morph remote browsers` };
+		}
+	}
+
+	return { blocked: false, invalid: false, parsed };
+}
+
+async function waitForMorphTaskCompletion(taskHandle, timeout, pollInterval) {
+	if (!taskHandle || typeof taskHandle !== "object") {
+		return taskHandle;
+	}
+	if (typeof taskHandle.complete === "function") {
+		return await taskHandle.complete({ timeout, pollInterval });
+	}
+	if (typeof taskHandle.waitForCompletion === "function") {
+		return await taskHandle.waitForCompletion({ timeout, pollInterval });
+	}
+	return taskHandle;
+}
+
+function buildUrlExternalId(rawUrl) {
+	const normalized = String(rawUrl || "").trim();
+	const encoded = Buffer.from(normalized).toString("base64url");
+	let hash = 0;
+	for (let index = 0; index < normalized.length; index += 1) {
+		hash = (hash * 31 + normalized.charCodeAt(index)) >>> 0;
+	}
+	const hashSuffix = hash.toString(36).padStart(7, "0");
+	return `URL-${encoded.slice(0, 48)}-${hashSuffix}`;
+}
+
+function summarizeMorphTask(taskResult, recording) {
+	const success = Boolean((taskResult?.success ?? !taskResult?.error) && !recording?.error);
+	const summary = success
+		? recording?.result || taskResult?.result || "Test completed."
+		: recording?.error || taskResult?.error || recording?.result || taskResult?.result || "Test completed.";
+	return { summary, success };
+}
+
+function buildMorphBrowserUrlTool(config, clients) {
+	return {
+		name: "morph_browser_test_url",
+		label: "Morph Browser URL Test",
+		description: appendRuntimeNotes(
+			"Generic browser verification using Morph managed browser automation. Opens a URL, follows the provided task, and returns a summary plus recording artifacts when available.",
+			buildToolRuntimeNotes("morph_browser_test_url", config),
+		),
+		promptSnippet: "Generic Morph browser verification for a direct URL.",
+		promptGuidelines: [
+			"Use morph_browser_test_url when you need Morph browser automation for a normal URL instead of a GitHub pull request preview.",
+			"Provide url and a concrete task such as navigation, click path, or feature checks.",
+			"Set recordVideo to true when you want recording artifacts; it defaults to true.",
+			"Use profileId or profileAlias for recurring protected runs when a registry-backed Morph browser profile already exists.",
+			"Use auth when the target needs login. Prefer cookies for stable repeated runs, then username/password when cookies are unavailable.",
+			"Use model when you need to pin Morph browser execution to a specific supported browser model.",
+			"If Morph credentials are unavailable, surface that clearly and fall back to manual browser tools.",
+		],
+		parameters: Type.Object({
+			url: Type.String({ description: "The URL to open in the Morph browser session" }),
+			task: Type.String({ description: "Human instructions describing what to test in the page" }),
+			profileId: Type.Optional(
+				Type.String({
+					description: "Optional Morph browser profile ID. Requires a local registry entry with sticky API key affinity.",
+				}),
+			),
+			profileAlias: Type.Optional(
+				Type.String({
+					description: "Optional local profile alias mapped to a Morph browser profile ID and API key fingerprint.",
+				}),
+			),
+			auth: Type.Optional(
+				Type.Any({
+					description: "Optional Morph browser auth payload. Supports username/password, cookies, or per-domain auth objects as documented by Morph Browser.",
+				}),
+			),
+			model: Type.Optional(
+				Type.String({
+					description: "Optional Morph browser model, such as morph-computer-use-v1, morph-computer-use-v0, or gemini-3-flash-preview.",
+				}),
+			),
+			recordVideo: Type.Optional(
+				Type.Boolean({
+					description: "Whether to record the browser session video. Defaults to true.",
+				}),
+			),
+			maxSteps: Type.Optional(
+				Type.Number({
+					description: "Maximum browser actions to take during the run.",
+				}),
+			),
+			pollIntervalMs: Type.Optional(
+				Type.Number({
+					description: "Polling interval in milliseconds while waiting for the recording.",
+				}),
+			),
+		}),
+		renderCall(args, theme) {
+			return renderMorphCall("morph_browser_test_url", args, theme);
+		},
+		renderResult(result, options, theme) {
+			return renderMorphResult(result, options, theme);
+		},
+		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+			if (!config.apiKey || !clients.morph) {
+				return errorResult(
+					buildClientUnavailableError(
+						clients,
+						"use manual preview URLs with browser tools until Morph credentials are configured.",
+					),
+				);
+			}
+
+			const targetCheck = isLocalOrPrivateTarget(params.url);
+			if (targetCheck.invalid) {
+				return errorResult(
+					`Morph browser automation needs a valid public URL. Received ${JSON.stringify(params.url)} (${targetCheck.reason}).`,
+					{ url: params.url, task: params.task },
+				);
+			}
+			if (targetCheck.blocked) {
+				return errorResult(
+					`Morph browser automation cannot access ${params.url}: ${targetCheck.reason}. Use a tunnel or preview deployment with a public URL instead.`,
+					{ url: params.url, task: params.task, provider: "morph" },
+				);
+			}
+
+			const profileResolution = resolveProfileExecution(config, params);
+			if (!profileResolution.ok) {
+				return errorResult(
+					`Morph browser profile resolution failed: ${profileResolution.reason}`,
+					{
+						url: params.url,
+						task: params.task,
+						profileId: params.profileId || null,
+						profileAlias: params.profileAlias || null,
+					},
+				);
+			}
+
+			const selectedMorph = clients.morph.withSelectedApiKey?.(profileResolution.selectedApiKey || null);
+			const morphClient = selectedMorph?.client || clients.morph;
+			const recordVideo = params.recordVideo !== false;
+			const pollInterval = params.pollIntervalMs || 2000;
+			const externalId = buildUrlExternalId(params.url);
+
+			let taskHandle;
+			let taskResult;
+			let recording = null;
+			let webp = null;
+			try {
+				taskHandle = await morphClient.browser.createTask({
+					url: params.url,
+					task: params.task,
+					profileId: profileResolution.profile?.profileId || params.profileId,
+					auth: params.auth,
+					model: params.model || profileResolution.profile?.preferredModel || undefined,
+					recordVideo,
+					maxSteps: params.maxSteps,
+					externalId,
+				});
+				taskResult = await waitForMorphTaskCompletion(
+					taskHandle,
+					config.browserTimeoutMs,
+					pollInterval,
+				);
+				const recordingId = taskResult?.recordingId || taskHandle?.recordingId;
+				if (recordingId && recordVideo) {
+					recording = await morphClient.browser.waitForRecording(recordingId, {
+						timeout: config.browserRecordingTimeoutMs,
+						pollInterval,
+					});
+					try {
+						webp = await recording.getWebp({ maxSizeMb: 5 });
+					} catch {
+						webp = null;
+					}
+				}
+			} catch (error) {
+				return errorResult(`Morph browser automation failed: ${error.message}`, {
+					url: params.url,
+					task: params.task,
+					model: params.model || profileResolution.profile?.preferredModel || null,
+					hasAuth: Boolean(params.auth),
+					profileId: profileResolution.profile?.profileId || params.profileId || null,
+					profileAlias: params.profileAlias || profileResolution.profile?.alias || null,
+				});
+			}
+
+			const { summary, success } = summarizeMorphTask(taskResult, recording);
+			const { primaryVideoLine, recordingLinks } = buildRecordingSummaryLines(recording, webp);
+			const recordingId = taskResult?.recordingId || taskHandle?.recordingId || null;
+
+			return textResult(
+				[
+					`Browser URL test ${success ? "passed" : "failed"} for ${params.url}`,
+					primaryVideoLine,
+					recordingId ? `Recording ID: ${recordingId}` : null,
+					recordingLinks.length ? `Artifacts:\n${recordingLinks.map((line) => `- ${line}`).join("\n")}` : null,
+					"",
+					summary,
+				].filter(Boolean).join("\n"),
+				{
+					url: params.url,
+					task: params.task,
+					model: params.model || profileResolution.profile?.preferredModel || null,
+					hasAuth: Boolean(params.auth),
+					profileId: profileResolution.profile?.profileId || params.profileId || null,
+					profileAlias: params.profileAlias || profileResolution.profile?.alias || null,
+					apiKeyFingerprint: profileResolution.apiKeyFingerprint || null,
+					recordingId,
+					recordingUrl: recording?.videoUrl || null,
+					networkUrl: recording?.networkUrl || null,
+					consoleUrl: recording?.consoleUrl || null,
+					webpUrl: webp?.webpUrl || null,
+					success,
+					provider: "morph",
+					baseUrl: config.baseUrl,
+					apiKey: selectedMorph?.apiKey || null,
+				},
+			);
+		},
+	};
+}
+
+function buildMorphGlancePrTool(config, clients) {
+	return {
+		name: "morph_preview_test_pr",
+		label: "Morph Preview PR Test",
+		description: appendRuntimeNotes(
+			"PR-native browser verification using Morph GitHub SDK plus managed browser automation. Fetches PR context, finds a preview deployment, runs the test, and updates a GitHub check run by default.",
+			buildToolRuntimeNotes("morph_preview_test_pr", config),
+		),
+		promptSnippet: "PR-aware browser verification with GitHub context and preview deployments.",
+		promptGuidelines: [
+			"Use morph_preview_test_pr when you need to validate a GitHub pull request preview using Morph GitHub context plus browser automation.",
+			"Provide owner, repo, and prNumber; the tool fetches the PR diff and tries to find a successful preview deployment automatically.",
+			"By default the tool creates and updates a GitHub check run. Enable postComment when you also want a PR comment with the result.",
+			"If the repository is not connected to the Morph GitHub App or has no usable preview deployment, surface that clearly and fall back to manual URL-based testing.",
+		],
+		parameters: Type.Object({
+			owner: Type.String({ description: "Repository owner" }),
+			repo: Type.String({ description: "Repository name" }),
+			prNumber: Type.Number({ description: "Pull request number" }),
+			installationId: Type.Optional(
+				Type.String({ description: "Optional Morph GitHub installation ID" }),
+			),
+			task: Type.Optional(
+				Type.String({
+					description: "Optional human instructions or focus areas for the browser run",
+				}),
+			),
+			preferredEnvironment: Type.Optional(
+				Type.String({
+					description: "Optional deployment environment to prefer, such as preview or staging",
+				}),
+			),
+			updateCheckRun: Type.Optional(
+				Type.Boolean({
+					description: "Whether to create and update a GitHub check run. Defaults to true.",
+				}),
+			),
+			postComment: Type.Optional(
+				Type.Boolean({
+					description: "Whether to post a PR comment with the result. Defaults to false.",
+				}),
+			),
+			recordVideo: Type.Optional(
+				Type.Boolean({
+					description: "Whether to record the browser session video. Defaults to true.",
+				}),
+			),
+			maxSteps: Type.Optional(
+				Type.Number({
+					description: "Maximum browser actions to take during the run.",
+				}),
+			),
+			pollIntervalMs: Type.Optional(
+				Type.Number({
+					description: "Polling interval in milliseconds while waiting for the recording.",
+				}),
+			),
+		}),
+		renderCall(args, theme) {
+			return renderMorphCall("morph_preview_test_pr", args, theme);
+		},
+		renderResult(result, options, theme) {
+			return renderMorphResult(result, options, theme);
+		},
+		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+			if (!config.previewPrEnabled) {
+				return errorResult(
+					"morph_preview_test_pr is disabled in morph config. Enable previewPrEnabled to use PR-native browser verification.",
+				);
+			}
+			if (!config.apiKey || !clients.morph) {
+				return errorResult(
+					buildClientUnavailableError(
+						clients,
+						"use manual preview URLs with browser tools until Morph credentials are configured.",
+					),
+				);
+			}
+
+			const selectedMorph = clients.morph.withSelectedApiKey?.();
+			const morphClient = selectedMorph?.client || clients.morph;
+			const installationId = params.installationId;
+			const postComment = Boolean(params.postComment);
+			const updateCheckRun = params.updateCheckRun !== false;
+			const recordVideo = params.recordVideo !== false;
+			const taskText = params.task || "Test the changes in this PR";
+
+			let pr;
+			try {
+				pr = await morphClient.github.pullRequests.get({
+					owner: params.owner,
+					repo: params.repo,
+					number: params.prNumber,
+					installationId,
+				});
+			} catch (error) {
+				return errorResult(
+					`Morph GitHub PR lookup failed: ${error.message}. Confirm the Morph GitHub App is installed for ${params.owner}/${params.repo} and that the PR exists.`,
+					{ owner: params.owner, repo: params.repo, prNumber: params.prNumber },
+				);
+			}
+
+			let deployments;
+			try {
+				deployments = await morphClient.github.deployments.list({
+					owner: params.owner,
+					repo: params.repo,
+					sha: pr.headSha,
+					installationId,
+				});
+			} catch (error) {
+				return errorResult(
+					`Morph GitHub deployment lookup failed: ${error.message}. Confirm preview deployments are available for PR #${params.prNumber}.`,
+					{ owner: params.owner, repo: params.repo, prNumber: params.prNumber, headSha: pr.headSha },
+				);
+			}
+
+			const preview = selectPreviewDeployment(
+				deployments,
+				params.preferredEnvironment,
+			);
+			if (!preview?.url) {
+				return errorResult(
+					`No successful preview deployment found for ${params.owner}/${params.repo}#${params.prNumber}. Next step: confirm your PR deployment finished successfully, or provide a manual preview URL outside this tool.`,
+					{
+						owner: params.owner,
+						repo: params.repo,
+						prNumber: params.prNumber,
+						headSha: pr.headSha,
+						deployments,
+					},
+				);
+			}
+
+			let checkRun = null;
+			if (updateCheckRun) {
+				try {
+					checkRun = await morphClient.github.checkRuns.create({
+						owner: params.owner,
+						repo: params.repo,
+						sha: pr.headSha,
+						name: "Morph Preview Test",
+						status: "in_progress",
+						title: "Testing preview deployment...",
+						summary: `Running Morph browser automation against ${preview.url}`,
+						installationId,
+					});
+				} catch (error) {
+					return errorResult(
+						`Morph GitHub check run creation failed: ${error.message}. Confirm the Morph GitHub App has permission to manage check runs for ${params.owner}/${params.repo}.`,
+						{ owner: params.owner, repo: params.repo, prNumber: params.prNumber, headSha: pr.headSha },
+					);
+				}
+			}
+
+			let taskHandle;
+			let taskResult;
+			let recording = null;
+			let webp = null;
+			let comment = null;
+			const pollInterval = params.pollIntervalMs || 2000;
+			try {
+				taskHandle = await morphClient.browser.createTask({
+					url: preview.url,
+					diff: pr.diff,
+					task: taskText,
+					recordVideo,
+					maxSteps: params.maxSteps,
+					repoFullName: `${params.owner}/${params.repo}`,
+					externalId: `PR-${params.owner}-${params.repo}-${params.prNumber}-${String(pr.headSha || "unknown").slice(0, 12)}`,
+				});
+				taskResult = await waitForMorphTaskCompletion(
+					taskHandle,
+					config.previewBrowserTimeoutMs,
+					pollInterval,
+				);
+				const recordingId = taskResult?.recordingId || taskHandle?.recordingId;
+				if (recordingId && recordVideo) {
+					recording = await morphClient.browser.waitForRecording(recordingId, {
+						timeout: config.previewBrowserTimeoutMs,
+						pollInterval,
+					});
+					try {
+						webp = await recording.getWebp({ maxSizeMb: 5 });
+					} catch {
+						webp = null;
+					}
+				}
+			} catch (error) {
+				if (checkRun) {
+					await morphClient.github.checkRuns.update({
+						owner: params.owner,
+						repo: params.repo,
+						checkRunId: checkRun.id,
+						status: "completed",
+						conclusion: "failure",
+						title: "Preview test failed to run",
+						summary: error.message,
+						installationId,
+					}).catch(() => {});
+				}
+				return errorResult(
+					`Morph browser automation failed: ${error.message}`,
+					{
+						owner: params.owner,
+						repo: params.repo,
+						prNumber: params.prNumber,
+						previewUrl: preview.url,
+						checkRunId: checkRun?.id || null,
+					},
+				);
+			}
+
+			const { summary, success } = summarizeMorphTask(taskResult, recording);
+			const { primaryVideoLine, recordingLinks } = buildRecordingSummaryLines(recording, webp);
+			const recordingId = taskResult?.recordingId || taskHandle?.recordingId || null;
+
+			if (checkRun) {
+				await morphClient.github.checkRuns.update({
+					owner: params.owner,
+					repo: params.repo,
+					checkRunId: checkRun.id,
+					status: "completed",
+					conclusion: success ? "success" : "failure",
+					title: success ? "Preview test passed" : "Preview test failed",
+					summary,
+					text: buildCheckRunText({
+						pr,
+						previewUrl: preview.url,
+						summary,
+						recordingLinks,
+						commentPosted: false,
+					}),
+					installationId,
+				}).catch(() => {});
+			}
+
+			if (postComment) {
+				try {
+					comment = await morphClient.github.comments.create({
+						owner: params.owner,
+						repo: params.repo,
+						pr: params.prNumber,
+						body: buildGlanceCommentBody({
+							previewUrl: preview.url,
+							summary,
+							webpUrl: webp?.webpUrl,
+							recordingId,
+						}),
+						installationId,
+					});
+					if (checkRun) {
+						await morphClient.github.checkRuns.update({
+							owner: params.owner,
+							repo: params.repo,
+							checkRunId: checkRun.id,
+							status: "completed",
+							conclusion: success ? "success" : "failure",
+							title: success ? "Preview test passed" : "Preview test failed",
+							summary,
+							text: buildCheckRunText({
+								pr,
+								previewUrl: preview.url,
+								summary,
+								recordingLinks,
+								commentPosted: true,
+							}),
+							installationId,
+						}).catch(() => {});
+					}
+				} catch (error) {
+					return errorResult(
+						`Morph browser test completed, but posting the PR comment failed: ${error.message}`,
+						{
+							owner: params.owner,
+							repo: params.repo,
+							prNumber: params.prNumber,
+							previewUrl: preview.url,
+							success,
+							checkRunId: checkRun?.id || null,
+							recordingId,
+						},
+					);
+				}
+			}
+
+			return textResult(
+				[
+					`PR preview test ${success ? "passed" : "failed"} for ${params.owner}/${params.repo}#${params.prNumber}`,
+					`Preview URL: ${preview.url}`,
+					primaryVideoLine,
+					`Check run: ${checkRun ? `updated (#${checkRun.id})` : "disabled"}`,
+					`PR comment: ${comment ? `posted (#${comment.id})` : postComment ? "failed or unavailable" : "not requested"}`,
+					recordingId ? `Recording ID: ${recordingId}` : null,
+					recordingLinks.length ? `Artifacts:\n${recordingLinks.map((line) => `- ${line}`).join("\n")}` : null,
+					"",
+					summary,
+				].filter(Boolean).join("\n"),
+				{
+					owner: params.owner,
+					repo: params.repo,
+					prNumber: params.prNumber,
+					previewUrl: preview.url,
+					headSha: pr.headSha,
+					checkRunId: checkRun?.id || null,
+					commentId: comment?.id || null,
+					recordingId,
+					recordingUrl: recording?.videoUrl || null,
+					networkUrl: recording?.networkUrl || null,
+					consoleUrl: recording?.consoleUrl || null,
+					webpUrl: webp?.webpUrl || null,
+					success,
+					provider: "morph",
+					baseUrl: config.baseUrl,
+					apiKey: selectedMorph?.apiKey || null,
+				},
+			);
+		},
+	};
 }
 
 function buildMorphFastApplyTool(config, clients) {
@@ -520,8 +1404,12 @@ function buildMorphFastApplyTool(config, clients) {
 					originalLineCount > 10 &&
 					!normalizedCodeEdit.includes(EXISTING_CODE_MARKER)
 				) {
+					const smallFileHint =
+						originalLineCount < 100
+							? ` This file is only ${originalLineCount} lines, so native edit is probably the better tool unless the change is scattered or whitespace-sensitive.`
+							: "";
 					return errorResult(
-						`Missing ${EXISTING_CODE_MARKER} markers for existing ${originalLineCount}-line file: ${params.target_filepath}. Next step: read the file, copy 1-3 exact anchor snippets around the intended edits, wrap unchanged regions with ${EXISTING_CODE_MARKER}, then retry morph_fastapply. If the change is small and exact, use native edit instead.`,
+						`Missing ${EXISTING_CODE_MARKER} markers for existing ${originalLineCount}-line file: ${params.target_filepath}. Next step: read the file, copy 1-3 exact anchor snippets around the intended edits, wrap unchanged regions with ${EXISTING_CODE_MARKER}, then retry morph_fastapply. If the change is small and exact, use native edit instead.${smallFileHint}`,
 					);
 				}
 
@@ -865,12 +1753,114 @@ function queueAutoCompactContinue(pi, ctx, prompt = "continue") {
 	}
 }
 
-async function runAutoCompactInternal(pi, ctx, state, updateFooterStatus = () => {}) {
+function buildMorphAutotestLauncherPrompt() {
+	return [
+		"Start the morph-autotest intake using the morph-autotest skill as the reasoning engine.",
+		"Do not run any browser test yet.",
+		"Keep the tone short, direct, and operational.",
+		"Act like a code-aware QA investigator, not a form wizard.",
+		"Collect only the missing preflight information.",
+		"Start with the app URL that should be tested.",
+		"If the user gives a local or private URL, stop at preflight and ask for a public tunnel or staging URL.",
+		"Request PRD or acceptance criteria in markdown as early as possible.",
+		"If the user has no PRD, draft a short temporary markdown PRD and ask for approval before continuing.",
+		"If the PRD is already available, read it first and infer focus, expected outcome, and risk area before asking follow-up questions.",
+		"Ask auth questions only if the flow is gated.",
+		"For recurring protected flows, ask whether a profileId or profileAlias already exists before falling back to cookies or username/password.",
+		"If the requested scope is too broad, narrow it to the highest-value subflows and say what will not be covered.",
+		"When preflight is complete, summarize readiness briefly and propose the subflow-based run plan before execution.",
+		"Avoid generic assistant phrases, parameter language, or long checklists in one message.",
+	].join(" ");
+}
+
+function buildMorphProfileCommandPrompt(mode) {
+	const base = [
+		"Help the user complete a Morph browser profile workflow with a short interactive intake.",
+		"Be concise and operational, not verbose.",
+		"Collect only the minimum missing information, then give the exact slash command JSON they should run next if needed.",
+		"Prefer alias-based language when possible so the workflow feels human-friendly.",
+	];
+
+	if (mode === "create") {
+		return [
+			...base,
+			"Goal: create a remote Morph profile and bind it into the local sticky registry.",
+			"Ask for: repoId, profile name, local alias, optional hostPattern, optional preferredModel, optional notes.",
+			"Explain that the command will use a deterministic API key and auto-bind the real fingerprint locally.",
+		].join(" ");
+	}
+	if (mode === "update") {
+		return [
+			...base,
+			"Goal: update an existing remote Morph profile without pretending local metadata is already confirmed.",
+			"Ask for: profileAlias or profileId first, then only the metadata fields they want changed.",
+			"Explain that after the remote update flow is actually completed, they should run morph_profile_register or morph_profiles_sync if they want local sticky metadata to match the final remote state.",
+		].join(" ");
+	}
+	if (mode === "delete") {
+		return [
+			...base,
+			"Goal: delete a remote Morph profile and remove its local sticky metadata.",
+			"Ask for: profileAlias or profileId.",
+			"Make sure the user understands this removes the remote Morph profile, not just the local binding.",
+		].join(" ");
+	}
+	if (mode === "sync") {
+		return [
+			...base,
+			"Goal: sync remote Morph profiles for a repo into the local sticky registry.",
+			"Ask for: repoId first, then optional repoFullName, hostPattern, preferredModel, and notes defaults.",
+			"Explain that sync preserves existing local alias and affinity metadata where possible.",
+		].join(" ");
+	}
+	if (mode === "register") {
+		return [
+			...base,
+			"Goal: register local sticky metadata for an existing remote profile.",
+			"Ask for: profileId, alias, createdWithApiKeyFingerprint, and optional hostPattern/repo/model metadata.",
+		].join(" ");
+	}
+	if (mode === "remove") {
+		return [
+			...base,
+			"Goal: remove only the local sticky binding while leaving the remote Morph profile untouched.",
+			"Ask for: profileAlias or profileId.",
+		].join(" ");
+	}
+	return base.join(" ");
+}
+
+function queueProfileCommandIntake(pi, mode) {
+	try {
+		pi.sendUserMessage(buildMorphProfileCommandPrompt(mode), {
+			deliverAs: "followUp",
+			triggerTurn: true,
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function runAutoCompactInternal(
+	pi,
+	ctx,
+	state,
+	updateFooterStatus = () => {},
+	options = {},
+) {
+	const reason = options.reason || "threshold";
 	state.scheduled = false;
 	state.inFlight = true;
 	state.compactionInProgress = true;
 	state.lastAttemptAt = Date.now();
 	updateFooterStatus(ctx);
+	if (ctx.hasUI && reason === "context-overflow") {
+		ctx.ui.notify(
+			"Morph auto-compact triggered after context length overflow.",
+			"warning",
+		);
+	}
 	let settled = false;
 	await new Promise((resolve) => {
 		const maybePromise = ctx.compact({
@@ -904,17 +1894,62 @@ async function runAutoCompactInternal(pi, ctx, state, updateFooterStatus = () =>
 	}
 }
 
-function scheduleProactiveCompact(pi, state, ctx, updateFooterStatus = () => {}) {
+function scheduleProactiveCompact(
+	pi,
+	state,
+	ctx,
+	updateFooterStatus = () => {},
+	options = {},
+) {
 	if (state.scheduled || state.compactionInProgress || state.inFlight) return false;
 	state.scheduled = true;
 	queueMicrotask(() => {
-		runAutoCompactInternal(pi, ctx, state, updateFooterStatus).catch(() => {
+		runAutoCompactInternal(pi, ctx, state, updateFooterStatus, options).catch(() => {
 			state.scheduled = false;
 			finishAutoCompactAttempt(state, "skip");
 			updateFooterStatus(ctx);
 		});
 	});
 	return true;
+}
+
+function getAssistantErrorText(message) {
+	if (!message || typeof message !== "object") return "";
+	if (typeof message.errorMessage === "string" && message.errorMessage.trim()) {
+		return message.errorMessage.trim();
+	}
+	if (!Array.isArray(message.content)) return "";
+	return message.content
+		.filter((part) => part?.type === "text" && typeof part.text === "string")
+		.map((part) => part.text)
+		.join("\n")
+		.trim();
+}
+
+function isContextLengthExceededError(message) {
+	const text = typeof message === "string" ? message : String(message || "");
+	return /context_length_exceeded|maximum context length|requested token count exceeds|input messages or the completion to fit within the limit/i.test(
+		text,
+	);
+}
+
+function shouldForceCompactForAssistantError({
+	config,
+	clients,
+	message,
+	state,
+	forceMorphCompactRef,
+	strictMorphCompactRef,
+	now = Date.now(),
+}) {
+	if (!config.autoCompactEnabled || !config.apiKey || !clients.compact) return false;
+	if (message?.role !== "assistant" || message?.stopReason !== "error") return false;
+	if (forceMorphCompactRef.value || strictMorphCompactRef.value) return false;
+	if (state.scheduled || state.compactionInProgress || state.inFlight) return false;
+	if (now - state.lastAttemptAt < 5000) return false;
+	if (now - state.lastCompletionAt < 5000) return false;
+	if (now - state.lastSkipAt < 5000) return false;
+	return isContextLengthExceededError(getAssistantErrorText(message));
 }
 
 function shouldRearmAutoCompact(state, charCount, threshold) {
@@ -1076,14 +2111,11 @@ async function runMorphCompaction(
 	try {
 		const selectedCompact = clients.compact.withSelectedApiKey?.();
 		const compactClient = selectedCompact?.client || clients.compact;
-		const result = await compactClient.compact({
-			messages: compactInput,
-			query: config.compactQuery,
-			compressionRatio: config.compactRatio,
-			preserveRecent: 0,
-			includeMarkers: config.compactIncludeMarkers,
-			includeLineRanges: config.compactIncludeLineRanges,
-		});
+		const result = await compactMessagesWithBudget(
+			compactClient,
+			compactInput,
+			config,
+		);
 
 		const inputChars = compactInput.reduce(
 			(total, message) => total + (message.content?.length || 0),
@@ -1103,6 +2135,10 @@ async function runMorphCompaction(
 				outputChars,
 				savedChars: Math.max(0, inputChars - outputChars),
 				apiKey: selectedCompact?.apiKey || null,
+				chunkCount: result.chunkCount,
+				chunked: result.chunked,
+				attempts: result.attempts,
+				tokenBudget: getCompactTokenBudget(config),
 			},
 		};
 	} catch (error) {
@@ -1231,7 +2267,7 @@ function formatMorphFooterStatus(config, proactiveAutoCompactStatus = null) {
 		keyCount === 1
 			? "MorphLLM (1 key)"
 			: keyCount > 1
-				? `MorphLLM (${keyCount} keys, ${config.apiKeyStrategy})`
+				? `MorphLLM (${keyCount} keys)`
 				: "MorphLLM (0 keys)";
 	return proactiveAutoCompactStatus
 		? `${base} | auto: ${proactiveAutoCompactStatus}`
@@ -1315,6 +2351,8 @@ function buildStatusLines(
 		`Morph FastApply enabled: ${config.fastApplyEnabled}`,
 		`WarpGrep enabled: ${config.warpgrepEnabled}`,
 		`WarpGrep GitHub enabled: ${config.warpgrepGithubEnabled}`,
+		`Morph Browser URL enabled: ${config.browserUrlEnabled}`,
+		`Preview PR enabled: ${config.previewPrEnabled}`,
 		`Auto Morph compaction enabled: ${config.autoCompactEnabled}`,
 		`Proactive auto compact: ${proactiveAutoCompactStatus}`,
 		`Auto compaction policy: Morph first, Pi fallback`,
@@ -1348,6 +2386,16 @@ async function runMorphSelfTest(config, clients, cwd) {
 		results.push("WarpGrep local: skipped (WarpGrep client unavailable)");
 		results.push("WarpGrep GitHub: skipped (WarpGrep client unavailable)");
 		results.push("Compact: skipped (Compact client unavailable)");
+		results.push(
+			config.browserUrlEnabled
+				? "Browser URL: skipped (self-test requires a real reachable URL and browser session)"
+				: "Browser URL: skipped (disabled in config)",
+		);
+		results.push(
+			config.previewPrEnabled
+				? "Preview PR: skipped (requires connected GitHub installation and preview deployment)"
+				: "Preview PR: skipped (disabled in config)",
+		);
 		return results;
 	}
 
@@ -1456,6 +2504,17 @@ async function runMorphSelfTest(config, clients, cwd) {
 		} catch (error) {
 			results.push(`Compact: ${formatMorphProbeError(error)}`);
 		}
+
+		results.push(
+			config.browserUrlEnabled
+				? "Browser URL: skipped (self-test requires a real reachable URL and browser session)"
+				: "Browser URL: skipped (disabled in config)",
+		);
+		results.push(
+			config.previewPrEnabled
+				? "Preview PR: skipped (self-test requires a real connected GitHub PR preview)"
+				: "Preview PR: skipped (disabled in config)",
+		);
 	} finally {
 		await rm(tempDir, { recursive: true, force: true });
 	}
@@ -1537,6 +2596,11 @@ export default async function morphExtension(pi) {
 	let statsServerError = null;
 	let activeSessionCount = 0;
 	let statsServerStarting = null;
+
+	// State machine: stopped | starting | running | external | dead
+	let statsServerState = "stopped";
+	const STATS_RESTART_DELAY_MS = 200; // Delay to avoid TIME_WAIT
+
 	const setMorphFooterStatus = (ctx) => {
 		if (!ctx?.hasUI) return;
 		ctx.ui.setStatus(
@@ -1546,45 +2610,133 @@ export default async function morphExtension(pi) {
 	};
 	const setStatsServerError = (error) => {
 		const detail = error instanceof Error ? error.message : String(error);
-		statsServerError = `Morph stats dashboard failed to start on ${statsConfig.host}:${statsConfig.port}: ${detail}`;
+		statsServerError = `Morph stats dashboard failed: ${detail}`;
 	};
+
+	// Internal: create new server instance
+	const createStatsServer = async () => {
+		const server = await createStatsDashboardServer(statsConfig);
+		statsServerState = "running";
+		return server;
+	};
+
+	// Internal: mark as external (port already in use by another process)
+	const markStatsServerExternal = () => {
+		statsServer = {
+			url: `http://${statsConfig.host}:${statsConfig.port}/?token=${encodeURIComponent(statsConfig.token)}`,
+			external: true,
+		};
+		statsServerError = null;
+		statsServerState = "external";
+		return statsServer;
+	};
+
+	// Start server if not running (for initial auto-startup, non-blocking)
 	const ensureStatsServerStarted = async () => {
-		if (!statsEnabled || statsServer) {
+		if (!statsEnabled) {
+			return null;
+		}
+		// Already running or has pending start - wait for it
+		if (statsServer || statsServerStarting) {
+			if (statsServerStarting) {
+				return statsServerStarting;
+			}
 			return statsServer;
 		}
 		if (statsServerStarting) {
 			return statsServerStarting;
 		}
+
+		// Acquire mutex lock
+		statsServerState = "starting";
 		statsServerStarting = (async () => {
 			try {
-				statsServer = await createStatsDashboardServer(statsConfig);
-				statsServerError = null;
+				statsServer = await createStatsServer();
 				return statsServer;
 			} catch (error) {
 				const detail = error instanceof Error ? error.message : String(error);
 				if (detail.includes("EADDRINUSE")) {
-					const attachedServer = await probeExistingStatsDashboard(statsConfig);
-					if (attachedServer) {
-						statsServer = attachedServer;
-						statsServerError = null;
-						return statsServer;
-					}
+					// Port busy = another instance running, attach to it
+					return markStatsServerExternal();
 				}
+				statsServerState = "dead";
 				setStatsServerError(error);
 				return null;
 			} finally {
 				statsServerStarting = null;
 			}
 		})();
+
 		return statsServerStarting;
 	};
+
+	// Restart server - close existing and start fresh (for /morph_stats command)
+	const restartStatsServer = async () => {
+		if (!statsEnabled) {
+			return null;
+		}
+		// Wait for any in-progress start to complete first (acquire mutex)
+		if (statsServerStarting) {
+			await statsServerStarting;
+		}
+		// Close existing server if we own it
+		if (statsServer && !statsServer.external) {
+			await statsServer.close().catch(() => {});
+		}
+		// Reset state
+		statsServer = null;
+		statsServerError = null;
+		statsServerState = "starting";
+		statsServerStarting = null;
+
+		// Small delay to allow port to be released (TIME_WAIT)
+		await new Promise((resolve) => setTimeout(resolve, STATS_RESTART_DELAY_MS));
+
+		// Acquire mutex and start fresh
+		statsServerStarting = (async () => {
+			try {
+				statsServer = await createStatsServer();
+				return statsServer;
+			} catch (error) {
+				const detail = error instanceof Error ? error.message : String(error);
+				if (detail.includes("EADDRINUSE")) {
+					// Port busy after restart = another instance running, attach to it
+					return markStatsServerExternal();
+				}
+				statsServerState = "dead";
+				setStatsServerError(error);
+				return null;
+			} finally {
+				statsServerStarting = null;
+			}
+		})();
+
+		return statsServerStarting;
+	};
+
+	// Get current stats server status (for debugging)
+	const getStatsServerStatus = () => {
+		return {
+			state: statsServerState,
+			url: statsServer?.url || null,
+			isExternal: statsServer?.external || false,
+			isStarting: !!statsServerStarting,
+			error: statsServerError,
+		};
+	};
+
 	if (statsEnabled) {
+		// Run cleanup non-blocking in background
 		cleanupExpiredStats(statsConfig.storagePath, statsConfig.retentionDays).catch(
 			(error) => {
-				setStatsServerError(error);
+				// Silently log - don't show error for background cleanup
+				console.error("[Morph] Stats cleanup error:", error.message);
 			},
 		);
-		await ensureStatsServerStarted();
+		// Start stats server non-blocking
+		ensureStatsServerStarted().catch((error) => {
+			setStatsServerError(error);
+		});
 	}
 	const forceMorphCompactRef = { value: false };
 	const strictMorphCompactRef = { value: false };
@@ -1603,11 +2755,20 @@ export default async function morphExtension(pi) {
 	if (config.warpgrepGithubEnabled) {
 		pi.registerTool(buildWarpGrepGithubTool(config, clients));
 	}
+	if (config.browserUrlEnabled) {
+		pi.registerTool(buildMorphBrowserUrlTool(config, clients));
+	}
+	if (config.previewPrEnabled) {
+		pi.registerTool(buildMorphGlancePrTool(config, clients));
+	}
 
 	pi.on("session_start", async (_event, ctx) => {
 		activeSessionCount += 1;
 		if (statsEnabled && !statsServer) {
-			await ensureStatsServerStarted();
+			// Start stats server non-blocking on session start
+			ensureStatsServerStarted().catch((error) => {
+				setStatsServerError(error);
+			});
 		}
 		autoCompactStates.set(getSessionKey(ctx), createAutoCompactState());
 		if (ctx.hasUI) {
@@ -1627,11 +2788,7 @@ export default async function morphExtension(pi) {
 		}
 		activeSessionCount = Math.max(0, activeSessionCount - 1);
 		autoCompactStates.delete(getSessionKey(ctx));
-		if (statsServer && activeSessionCount === 0) {
-			const serverToClose = statsServer;
-			statsServer = null;
-			await serverToClose.close().catch(() => {});
-		}
+		// Don't stop stats server - keep it running for next session
 	});
 
 	pi.on("before_agent_start", async (event) => {
@@ -1656,6 +2813,8 @@ export default async function morphExtension(pi) {
 		if (
 			![
 				"morph_fastapply",
+				"morph_browser_test_url",
+				"morph_preview_test_pr",
 				"warpgrep_codebase_search",
 				"warpgrep_github_search",
 			].includes(event.toolName)
@@ -1703,7 +2862,17 @@ export default async function morphExtension(pi) {
 		const autoCompactState =
 			autoCompactStates.get(sessionKey) || createAutoCompactState();
 		autoCompactStates.set(sessionKey, autoCompactState);
+
+		const shouldForceForError = shouldForceCompactForAssistantError({
+			config,
+			clients,
+			message: event.message,
+			state: autoCompactState,
+			forceMorphCompactRef,
+			strictMorphCompactRef,
+		});
 		if (
+			!shouldForceForError &&
 			!shouldTriggerProactiveCompact({
 				config,
 				clients,
@@ -1717,7 +2886,9 @@ export default async function morphExtension(pi) {
 			return;
 		}
 
-		scheduleProactiveCompact(pi, autoCompactState, ctx, setMorphFooterStatus);
+		scheduleProactiveCompact(pi, autoCompactState, ctx, setMorphFooterStatus, {
+			reason: shouldForceForError ? "context-overflow" : "threshold",
+		});
 		setMorphFooterStatus(ctx);
 	});
 
@@ -1811,8 +2982,11 @@ export default async function morphExtension(pi) {
 
 	if (statsEnabled) {
 		pi.registerCommand("morph_stats", {
-			description: "Show the Morph stats dashboard URL and access details",
+			description: "Restart Morph stats server and open dashboard in browser",
 			handler: async (_args, ctx) => {
+				// Use dedicated restart function
+				statsServer = await restartStatsServer();
+
 				const events = await readStatsEvents(statsConfig.storagePath);
 				const summary = summarizeStats(events);
 				const message = statsServer
@@ -1832,23 +3006,17 @@ export default async function morphExtension(pi) {
 					: [
 						"Morph stats dashboard",
 						`- Status: unavailable`,
-						`- Reason: ${statsServerError || "unknown error"}`,
+						`- Reason: ${statsServerError || "server failed to start"}`,
 						`- Storage: ${statsConfig.storagePath}`,
 						`- Total calls: ${summary.totalCalls}`,
 						`- Edited files: ${summary.totalEditedFiles}`,
 						`- Compact savings chars: ${summary.compactSavingsChars}`,
 					].join("\n");
-				if (statsServer && statsConfig.autoOpen) {
+				// Always open browser when command is run
+				if (statsServer) {
 					const openResult = await tryOpenUrl(statsServer.url);
-					if (!openResult.ok) {
-						const openFailure = `Could not auto-open browser: ${openResult.reason}`;
-						if (ctx.hasUI) {
-							ctx.ui.notify(openFailure, "warning");
-						} else {
-							return {
-								content: [{ type: "text", text: `${message}\n- Auto-open: failed (${openResult.reason})` }],
-							};
-						}
+					if (!openResult.ok && ctx.hasUI) {
+						ctx.ui.notify(`Could not auto-open browser: ${openResult.reason}`, "warning");
 					}
 				}
 				if (ctx.hasUI) {
@@ -1891,8 +3059,855 @@ export default async function morphExtension(pi) {
 		},
 	});
 
+	pi.registerCommand("morph_profiles_list", {
+		description: "List local Morph browser profile registry entries",
+		handler: async (_args, ctx) => {
+			const registry = loadMorphProfileRegistry(config.profileRegistryPath);
+			const entries = listMorphProfileRegistryEntries(registry);
+			const message = entries.length
+				? [
+					"Morph profile registry",
+					`- Path: ${config.profileRegistryPath}`,
+					...entries.map((entry, index) =>
+						[
+							`- ${index + 1}. ${entry.alias || entry.profileId}`,
+							`  profileId: ${entry.profileId}`,
+							entry.hostPattern ? `  hostPattern: ${entry.hostPattern}` : null,
+							entry.repoFullName ? `  repoFullName: ${entry.repoFullName}` : null,
+							entry.createdWithApiKeyFingerprint
+								? `  apiKeyFingerprint: ${entry.createdWithApiKeyFingerprint}`
+								: null,
+							entry.preferredModel ? `  preferredModel: ${entry.preferredModel}` : null,
+							entry.notes ? `  notes: ${entry.notes}` : null,
+						]
+							.filter(Boolean)
+							.join("\n"),
+					),
+				].join("\n")
+				: [
+					"Morph profile registry",
+					`- Path: ${config.profileRegistryPath}`,
+					"- No local profile entries registered yet.",
+				].join("\n");
+			if (ctx.hasUI) {
+				ctx.ui.notify(message, "info");
+				return;
+			}
+			return { content: [{ type: "text", text: message }] };
+		},
+	});
+
+	pi.registerCommand("morph_profile_register", {
+		description: "Register or update local Morph browser profile metadata for sticky-key reuse",
+		handler: async (args, ctx) => {
+			const trimmed = String(args || "").trim();
+			if (!trimmed) {
+				const started = queueProfileCommandIntake(pi, "register");
+				const message = started
+					? "Morph profile register intake started. I will gather the minimum fields, then give you the exact register command."
+					: "Could not start interactive intake automatically. Next step: provide profileId, alias, createdWithApiKeyFingerprint, and any optional host/model metadata.";
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, started ? "info" : "warning");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			let payload;
+			try {
+				payload = JSON.parse(trimmed);
+			} catch (error) {
+				const message = `Invalid JSON for morph_profile_register: ${error.message}`;
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			ensureMorphProfileRegistryFile(config.profileRegistryPath);
+			const registry = loadMorphProfileRegistry(config.profileRegistryPath);
+			const nextRegistry = upsertProfileRegistryEntry(registry, payload);
+			saveMorphProfileRegistry(nextRegistry, config.profileRegistryPath);
+			const message = [
+				"Morph profile registered",
+				`- Path: ${config.profileRegistryPath}`,
+				`- profileId: ${payload.profileId}`,
+				payload.alias ? `- alias: ${payload.alias}` : null,
+				payload.hostPattern ? `- hostPattern: ${payload.hostPattern}` : null,
+				payload.createdWithApiKeyFingerprint
+					? `- apiKeyFingerprint: ${payload.createdWithApiKeyFingerprint}`
+					: null,
+			].filter(Boolean).join("\n");
+			if (ctx.hasUI) {
+				ctx.ui.notify(message, "info");
+				return;
+			}
+			return { content: [{ type: "text", text: message }] };
+		},
+	});
+
+	pi.registerCommand("morph_profile_remove", {
+		description: "Remove only the local sticky-profile registry entry without touching the remote Morph profile",
+		handler: async (args, ctx) => {
+			const trimmed = String(args || "").trim();
+			if (!trimmed) {
+				const started = queueProfileCommandIntake(pi, "remove");
+				const message = started
+					? "Morph profile remove intake started. I will confirm which local binding should be removed before forming the command."
+					: "Could not start interactive intake automatically. Next step: provide profileAlias or profileId for the local binding you want to remove.";
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, started ? "info" : "warning");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			let payload;
+			try {
+				payload = JSON.parse(trimmed);
+			} catch (error) {
+				const message = `Invalid JSON for morph_profile_remove: ${error.message}`;
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const registry = loadMorphProfileRegistry(config.profileRegistryPath);
+			const nextRegistry = removeProfileRegistryEntry(registry, payload);
+			if (nextRegistry.removedCount === 0) {
+				const message = [
+					"Morph local profile remove",
+					`- Path: ${config.profileRegistryPath}`,
+					"- No local entry matched the requested profileId/profileAlias.",
+				].join("\n");
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "warning");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			saveMorphProfileRegistry(nextRegistry, config.profileRegistryPath);
+			const message = [
+				"Morph local profile removed",
+				`- Path: ${config.profileRegistryPath}`,
+				payload.profileId ? `- profileId: ${payload.profileId}` : null,
+				payload.profileAlias ? `- profileAlias: ${payload.profileAlias}` : null,
+				`- removedLocalEntries: ${nextRegistry.removedCount}`,
+				"- Remote Morph profile was not touched.",
+			].filter(Boolean).join("\n");
+			if (ctx.hasUI) {
+				ctx.ui.notify(message, "info");
+				return;
+			}
+			return { content: [{ type: "text", text: message }] };
+		},
+	});
+
+	pi.registerCommand("morph_profiles_list_remote", {
+		description: "List remote Morph browser repos and profiles using a sticky API key",
+		handler: async (_args, ctx) => {
+			if (!config.apiKey || !clients.morph) {
+				const message = buildClientUnavailableError(
+					clients,
+					"configure Morph credentials before listing remote browser profiles.",
+				);
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const selectedMorph = clients.morph.withSelectedApiKey?.(config.apiKeys?.[0] || null);
+			const morphClient = selectedMorph?.client || clients.morph;
+			const activeFingerprint = fingerprintApiKey(selectedMorph?.apiKey);
+			let repos;
+			try {
+				repos = await listRemoteMorphRepos(morphClient);
+			} catch (error) {
+				const message = [
+					"Morph remote profiles",
+					`- apiKeyFingerprint: ${activeFingerprint || "unknown"}`,
+					`- listRepos failed: ${error.message}`,
+				].join("\n");
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const repoBlocks = [];
+			for (const repo of repos) {
+				const repoId = repo.repoId || repo.id;
+				let profileBlock = "  - No remote profiles";
+				if (repoId) {
+					try {
+						const profiles = await listRemoteMorphProfiles(morphClient, repoId);
+						profileBlock = profiles.length
+							? profiles
+								.map((profile) => `  - ${profile.name || profile.id} (${profile.id})`)
+								.join("\n")
+							: "  - No remote profiles";
+					} catch (error) {
+						profileBlock = `  - listProfiles failed: ${error.message}`;
+					}
+				}
+				repoBlocks.push([
+					`- Repo: ${repo.repoFullName || repo.fullName || repoId || "unknown"}`,
+					repoId ? `  repoId: ${repoId}` : null,
+					profileBlock,
+				].filter(Boolean).join("\n"));
+			}
+			const message = [
+				"Morph remote profiles",
+				`- apiKeyFingerprint: ${activeFingerprint || "unknown"}`,
+				repoBlocks.length ? repoBlocks.join("\n") : "- No remote repos returned",
+			].join("\n");
+			if (ctx.hasUI) {
+				ctx.ui.notify(message, "info");
+				return;
+			}
+			return { content: [{ type: "text", text: message }] };
+		},
+	});
+
+	pi.registerCommand("morph_profile_create", {
+		description: "Create a remote Morph browser profile and bind it into the local sticky-key registry",
+		handler: async (args, ctx) => {
+			if (!String(args || "").trim()) {
+				const started = queueProfileCommandIntake(pi, "create");
+				const message = started
+					? "Morph profile create intake started. I will gather the minimum fields, then give you the exact create command."
+					: "Could not start interactive intake automatically. Next step: provide repoId, profile name, alias, and optional hostPattern/preferredModel so I can form the create command.";
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, started ? "info" : "warning");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			if (!config.apiKey || !clients.morph) {
+				const message = buildClientUnavailableError(
+					clients,
+					"configure Morph credentials before creating remote browser profiles.",
+				);
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const trimmed = String(args || "").trim();
+			if (!trimmed) {
+				const usage = [
+					"Usage: /morph_profile_create '{\"name\":\"Staging\",\"repoId\":\"repo_xxx\",\"alias\":\"staging-admin\"}'",
+					"Required: name, repoId",
+					"Optional: alias, hostPattern, repoFullName, preferredModel, notes",
+					"Policy: remote create uses the first configured API key deterministically, then persists its real fingerprint into local sticky metadata.",
+				].join("\n");
+				if (ctx.hasUI) {
+					ctx.ui.notify(usage, "warning");
+					return;
+				}
+				return { content: [{ type: "text", text: usage }] };
+			}
+			let payload;
+			try {
+				payload = JSON.parse(trimmed);
+			} catch (error) {
+				const message = `Invalid JSON for morph_profile_create: ${error.message}`;
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const selectedMorph = clients.morph.withSelectedApiKey?.(config.apiKeys?.[0] || null);
+			const morphClient = selectedMorph?.client || clients.morph;
+			const apiKeyFingerprint = fingerprintApiKey(selectedMorph?.apiKey);
+			let setup;
+			try {
+				setup = await createRemoteMorphProfile(morphClient, {
+					name: payload.name,
+					repoId: payload.repoId,
+				});
+			} catch (error) {
+				const message = [
+					"Morph remote profile create failed",
+					`- apiKeyFingerprint: ${apiKeyFingerprint || "unknown"}`,
+					`- error: ${error.message}`,
+				].join("\n");
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const profile = setup?.profile;
+			if (!profile?.id) {
+				const message = [
+					"Morph remote profile create failed",
+					`- apiKeyFingerprint: ${apiKeyFingerprint || "unknown"}`,
+					"- error: Morph profile creation returned no profile id.",
+				].join("\n");
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			ensureMorphProfileRegistryFile(config.profileRegistryPath);
+			const registry = loadMorphProfileRegistry(config.profileRegistryPath);
+			const entry = buildRegistryEntryFromRemoteProfile({
+				profile,
+				alias: payload.alias,
+				hostPattern: payload.hostPattern,
+				repoFullName: payload.repoFullName,
+				repoId: payload.repoId,
+				preferredModel: payload.preferredModel,
+				notes: payload.notes,
+				createdWithApiKeyFingerprint: apiKeyFingerprint,
+			});
+			const nextRegistry = upsertProfileRegistryEntry(registry, entry);
+			saveMorphProfileRegistry(nextRegistry, config.profileRegistryPath);
+			const message = [
+				"Morph remote profile created",
+				`- apiKeyFingerprint: ${apiKeyFingerprint || "unknown"}`,
+				`- profileId: ${profile.id}`,
+				profile.name ? `- name: ${profile.name}` : null,
+				payload.alias ? `- alias: ${payload.alias}` : null,
+				setup?.session?.debugUrl ? `- setupUrl: ${setup.session.debugUrl}` : null,
+				`- registryPath: ${config.profileRegistryPath}`,
+			].filter(Boolean).join("\n");
+			if (ctx.hasUI) {
+				ctx.ui.notify(message, "info");
+				return;
+			}
+			return { content: [{ type: "text", text: message }] };
+		},
+	});
+
+	pi.registerCommand("morph_profile_update", {
+		description: "Open a remote Morph browser profile update flow without treating local registry changes as confirmed yet",
+		handler: async (args, ctx) => {
+			if (!String(args || "").trim()) {
+				const started = queueProfileCommandIntake(pi, "update");
+				const message = started
+					? "Morph profile update intake started. I will ask for the target profile and only the fields you want changed."
+					: "Could not start interactive intake automatically. Next step: provide profileAlias or profileId and the fields you want changed.";
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, started ? "info" : "warning");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			if (!config.apiKey || !clients.morph) {
+				const message = buildClientUnavailableError(
+					clients,
+					"configure Morph credentials before updating remote browser profiles.",
+				);
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const trimmed = String(args || "").trim();
+			if (!trimmed) {
+				const usage = [
+					"Usage: /morph_profile_update '{\"profileId\":\"prof_xxx\"}'",
+					"Required: profileId or profileAlias",
+					"Optional: alias, hostPattern, repoFullName, preferredModel, notes",
+					"Note: this opens the remote Morph edit/setup flow first; local registry metadata is not treated as confirmed until you explicitly register or sync afterward.",
+				].join("\n");
+				if (ctx.hasUI) {
+					ctx.ui.notify(usage, "warning");
+					return;
+				}
+				return { content: [{ type: "text", text: usage }] };
+			}
+			let payload;
+			try {
+				payload = JSON.parse(trimmed);
+			} catch (error) {
+				const message = `Invalid JSON for morph_profile_update: ${error.message}`;
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const resolution = resolveProfileExecution(config, payload);
+			if (!resolution.ok) {
+				const message = `Morph remote profile update failed: ${resolution.reason}`;
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const selectedMorph = clients.morph.withSelectedApiKey?.(resolution.selectedApiKey || null);
+			const morphClient = selectedMorph?.client || clients.morph;
+			const editSession = await updateRemoteMorphProfile(morphClient, resolution.profile.profileId);
+			const requestedChanges = [
+				payload.alias !== undefined ? `alias -> ${payload.alias}` : null,
+				payload.hostPattern !== undefined ? `hostPattern -> ${payload.hostPattern}` : null,
+				payload.repoFullName !== undefined ? `repoFullName -> ${payload.repoFullName}` : null,
+				payload.preferredModel !== undefined ? `preferredModel -> ${payload.preferredModel}` : null,
+				payload.notes !== undefined ? `notes -> ${payload.notes}` : null,
+			].filter(Boolean);
+			const message = [
+				"Morph remote profile update session ready",
+				`- profileId: ${resolution.profile.profileId}`,
+				resolution.profile.alias ? `- alias: ${resolution.profile.alias}` : null,
+				editSession?.session?.debugUrl ? `- setupUrl: ${editSession.session.debugUrl}` : null,
+				requestedChanges.length ? `- pendingLocalMetadata: ${requestedChanges.join(", ")}` : null,
+				`- registryPath: ${config.profileRegistryPath}`,
+				"- Local registry was not rewritten yet. After the remote update is confirmed, run /morph_profile_register or /morph_profiles_sync to persist matching local metadata.",
+			].filter(Boolean).join("\n");
+			if (ctx.hasUI) {
+				ctx.ui.notify(message, "info");
+				return;
+			}
+			return { content: [{ type: "text", text: message }] };
+		},
+	});
+
+	pi.registerCommand("morph_profiles_sync", {
+		description: "Sync remote Morph profiles for a repo into the local sticky registry",
+		handler: async (args, ctx) => {
+			if (!String(args || "").trim()) {
+				const started = queueProfileCommandIntake(pi, "sync");
+				const message = started
+					? "Morph profile sync intake started. I will gather the repo context, then give you the exact sync command."
+					: "Could not start interactive intake automatically. Next step: provide repoId and any optional defaults like repoFullName or hostPattern.";
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, started ? "info" : "warning");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			if (!config.apiKey || !clients.morph) {
+				const message = buildClientUnavailableError(
+					clients,
+					"configure Morph credentials before syncing remote browser profiles.",
+				);
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const trimmed = String(args || "").trim();
+			if (!trimmed) {
+				const usage = [
+					"Usage: /morph_profiles_sync '{\"repoId\":\"repo_xxx\",\"repoFullName\":\"owner/repo\"}'",
+					"Required: repoId",
+					"Optional: repoFullName, hostPattern, preferredModel, notes",
+					"Policy: remote sync uses the first configured API key deterministically, then stamps its real fingerprint into newly merged local entries.",
+				].join("\n");
+				if (ctx.hasUI) {
+					ctx.ui.notify(usage, "warning");
+					return;
+				}
+				return { content: [{ type: "text", text: usage }] };
+			}
+			let payload;
+			try {
+				payload = JSON.parse(trimmed);
+			} catch (error) {
+				const message = `Invalid JSON for morph_profiles_sync: ${error.message}`;
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const selectedMorph = clients.morph.withSelectedApiKey?.(config.apiKeys?.[0] || null);
+			const morphClient = selectedMorph?.client || clients.morph;
+			const apiKeyFingerprint = fingerprintApiKey(selectedMorph?.apiKey);
+			let profiles;
+			try {
+				profiles = await listRemoteMorphProfiles(morphClient, payload.repoId);
+			} catch (error) {
+				const message = [
+					"Morph profiles sync failed",
+					`- apiKeyFingerprint: ${apiKeyFingerprint || "unknown"}`,
+					`- repoId: ${payload.repoId}`,
+					`- error: ${error.message}`,
+				].join("\n");
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			ensureMorphProfileRegistryFile(config.profileRegistryPath);
+			const registry = loadMorphProfileRegistry(config.profileRegistryPath);
+			const nextRegistry = mergeRemoteProfilesIntoRegistry(registry, profiles, {
+				repoId: payload.repoId,
+				repoFullName: payload.repoFullName,
+				hostPattern: payload.hostPattern,
+				preferredModel: payload.preferredModel,
+				notes: payload.notes,
+				createdWithApiKeyFingerprint: apiKeyFingerprint,
+			});
+			saveMorphProfileRegistry(nextRegistry, config.profileRegistryPath);
+			const message = [
+				"Morph profiles synced",
+				`- apiKeyFingerprint: ${apiKeyFingerprint || "unknown"}`,
+				`- repoId: ${payload.repoId}`,
+				payload.repoFullName ? `- repoFullName: ${payload.repoFullName}` : null,
+				`- remoteProfiles: ${profiles.length}`,
+				`- registryPath: ${config.profileRegistryPath}`,
+			].filter(Boolean).join("\n");
+			if (ctx.hasUI) {
+				ctx.ui.notify(message, "info");
+				return;
+			}
+			return { content: [{ type: "text", text: message }] };
+		},
+	});
+
+	pi.registerCommand("morph_profile_delete", {
+		description: "Delete a remote Morph browser profile and remove local sticky metadata",
+		handler: async (args, ctx) => {
+			if (!String(args || "").trim()) {
+				const started = queueProfileCommandIntake(pi, "delete");
+				const message = started
+					? "Morph profile delete intake started. I will confirm which profile should be removed before forming the delete command."
+					: "Could not start interactive intake automatically. Next step: provide profileAlias or profileId for the profile you want to delete.";
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, started ? "info" : "warning");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			if (!config.apiKey || !clients.morph) {
+				const message = buildClientUnavailableError(
+					clients,
+					"configure Morph credentials before deleting remote browser profiles.",
+				);
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const trimmed = String(args || "").trim();
+			if (!trimmed) {
+				const usage = [
+					"Usage: /morph_profile_delete '{\"profileId\":\"prof_xxx\"}'",
+					"Required: profileId or profileAlias",
+				].join("\n");
+				if (ctx.hasUI) {
+					ctx.ui.notify(usage, "warning");
+					return;
+				}
+				return { content: [{ type: "text", text: usage }] };
+			}
+			let payload;
+			try {
+				payload = JSON.parse(trimmed);
+			} catch (error) {
+				const message = `Invalid JSON for morph_profile_delete: ${error.message}`;
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const resolution = resolveProfileExecution(config, payload);
+			if (!resolution.ok) {
+				const message = `Morph remote profile delete failed: ${resolution.reason}`;
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const selectedMorph = clients.morph.withSelectedApiKey?.(resolution.selectedApiKey || null);
+			const morphClient = selectedMorph?.client || clients.morph;
+			const apiKeyFingerprint = fingerprintApiKey(selectedMorph?.apiKey);
+			try {
+				await deleteRemoteMorphProfile(morphClient, resolution.profile.profileId);
+			} catch (error) {
+				const message = [
+					"Morph remote profile delete failed",
+					`- apiKeyFingerprint: ${apiKeyFingerprint || "unknown"}`,
+					`- profileId: ${resolution.profile.profileId}`,
+					`- error: ${error.message}`,
+				].join("\n");
+				if (ctx.hasUI) {
+					ctx.ui.notify(message, "error");
+					return;
+				}
+				return { content: [{ type: "text", text: message }] };
+			}
+			const registry = loadMorphProfileRegistry(config.profileRegistryPath);
+			const nextRegistry = removeProfileRegistryEntry(registry, payload);
+			saveMorphProfileRegistry(nextRegistry, config.profileRegistryPath);
+			const message = [
+				"Morph remote profile deleted",
+				`- apiKeyFingerprint: ${apiKeyFingerprint || "unknown"}`,
+				`- profileId: ${resolution.profile.profileId}`,
+				resolution.profile.alias ? `- alias: ${resolution.profile.alias}` : null,
+				`- removedLocalEntries: ${nextRegistry.removedCount}`,
+			].filter(Boolean).join("\n");
+			if (ctx.hasUI) {
+				ctx.ui.notify(message, "info");
+				return;
+			}
+			return { content: [{ type: "text", text: message }] };
+		},
+	});
+
+	pi.registerCommand("morph_autotest", {
+		description: "Start interactive Morph autotest intake or build and optionally execute a browser autotest plan. Supports JSON context or CLI-style flags: --target, --prd, --focus, --mode, --yes, --output, --baseline, --mark-baseline, --exit-zero, --auth-profile, --execute.",
+		handler: async (args, _ctx) => {
+			const trimmed = String(args || "").trim();
+
+			// Empty args → interactive question flow
+			if (!trimmed) {
+				const prompt = buildMorphAutotestLauncherPrompt();
+				try {
+					pi.sendUserMessage(prompt, { deliverAs: "followUp", triggerTurn: true });
+					return {
+						content: [{
+							type: "text",
+							text: "Morph autotest intake started. I will collect only the missing preflight context, confirm the PRD baseline, and stop before any browser run until the target is ready.",
+						}],
+					};
+				} catch (error) {
+					return {
+						content: [{
+							type: "text",
+							text: `Could not start morph_autotest intake automatically: ${error?.message || String(error)}. Next step: invoke the morph-autotest skill manually and collect target, PRD markdown, focus, auth needs, and preflight blockers before running browser tools.`,
+						}],
+					};
+				}
+			}
+
+			// Flag-style args (--key value) → parse as CLI flags for headless mode
+			if (trimmed.startsWith("--")) {
+				const payload = parseAutotestCliArgs(trimmed);
+				if (payload._parseError) {
+					return { content: [{ type: "text", text: `morph_autotest: ${payload._parseError}` }] };
+				}
+				// Load PRD file if --prd was provided
+				if (payload.prd) {
+					try {
+						const prdContent = await readFileFs(payload.prd, "utf-8");
+						payload.prdMarkdown = prdContent;
+					} catch (err) {
+						return { content: [{ type: "text", text: `morph_autotest: could not read PRD file "${payload.prd}": ${String(err)}` }] };
+					}
+				}
+				return runAutotestPlan(pi, payload);
+			}
+
+			// JSON context
+			let payload;
+			try {
+				payload = JSON.parse(trimmed);
+			} catch (error) {
+				return { content: [{ type: "text", text: `Invalid JSON for morph_autotest: ${error.message}` }] };
+			}
+
+			// Load PRD file if prd field is a file path (not inline markdown)
+			if (payload.prd && !payload.prdMarkdown) {
+				try {
+					const prdContent = await readFileFs(payload.prd, "utf-8");
+					payload.prdMarkdown = prdContent;
+				} catch {
+					// File not found — pass prd as-is; let buildAutotestPreflight report the issue
+				}
+			}
+
+			return runAutotestPlan(pi, payload);
+		},
+	});
+
+	// --- Phase 5: Persistence layer ---
+
+	const AUTOTEST_STORE_DIR = ".morph/autotest";
+	const AUTH_PROFILES_FILE = `${AUTOTEST_STORE_DIR}/auth-profiles.json`;
+
+	async function ensureAutotestStoreDir() {
+		await mkdir(AUTOTEST_STORE_DIR, { recursive: true });
+	}
+
+	async function saveAutotestRunManifest(report) {
+		try {
+			await ensureAutotestStoreDir();
+			const runDir = `${AUTOTEST_STORE_DIR}/runs/${report.runId}`;
+			await mkdir(runDir, { recursive: true });
+			await writeFile(`${runDir}/manifest.json`, JSON.stringify(report, null, 2));
+		} catch {
+			// Persistence failure is non-fatal — do not crash the run
+		}
+	}
+
+	async function saveAutotestAuthProfile(payload) {
+		if (!payload.authProfile || payload.execute !== true) return;
+		try {
+			await ensureAutotestStoreDir();
+			let profiles = [];
+			try {
+				profiles = JSON.parse(await readFileFs(AUTH_PROFILES_FILE, "utf-8"));
+			} catch { profiles = []; }
+
+			const existing = profiles.findIndex((p) => p.target === payload.target);
+			const entry = {
+				target: payload.target,
+				strategy: "profileAlias",
+				profileAlias: payload.authProfile,
+				notes: `Validated via morph-autotest at ${new Date().toISOString()}`,
+				lastValidated: new Date().toISOString(),
+			};
+
+			if (existing >= 0) {
+				profiles[existing] = entry;
+			} else {
+				profiles.push(entry);
+			}
+
+			await writeFile(AUTH_PROFILES_FILE, JSON.stringify(profiles, null, 2));
+		} catch {
+			// Persistence failure is non-fatal
+		}
+	}
+
+	// Wire persistence after each execution run
+	// (wrapped in a helper so runAutotestPlan return value triggers it)
+	const originalRunAutotestPlan = runAutotestPlan;
+	/** @param {any} p */
+	async function runAutotestPlan(p, payload) {
+		const result = await originalRunAutotestPlan(p, payload);
+		// result.content[0].text is either markdown or JSON
+		if (payload.execute === true) {
+			try {
+				const json = JSON.parse(result.content[0].text);
+				if (json.runId) {
+					await saveAutotestRunManifest(json);
+					await saveAutotestAuthProfile(payload);
+				}
+			} catch {
+				// Not JSON or no runId — skip persistence
+			}
+		}
+		return result;
+	}
+
 	pi.registerCommand("morph-compact", {
 		description: "Trigger compaction immediately and require the Morph compaction path",
 		handler: morphCompactHandler,
 	});
+
+	/**
+	 * Parse CLI-style arguments into a payload object (Phase 6 headless mode).
+	 * Example: --target https://staging.example.com --mode smoke --yes --output json
+	 */
+	function parseAutotestCliArgs(args) {
+		const result = {};
+		let i = 0;
+		const tokens = args.trim().split(/\s+/);
+
+		const booleanFlags = new Set([
+			"yes", "auto", "baseline", "mark-baseline", "markBaseline",
+			"exit-zero", "exitZero", "execute",
+		]);
+		const stringFlags = new Set([
+			"target", "prd", "focus", "mode", "output",
+			"auth-profile", "authProfile", "baseline-run-id", "baselineRunId",
+			"expected-outcome", "expectedOutcome", "risk-area", "riskArea",
+			"target-url", "targetUrl", "prd-markdown", "prdMarkdown",
+		]);
+
+		while (i < tokens.length) {
+			const token = tokens[i];
+			if (!token.startsWith("--")) { i++; continue; }
+
+			const normalized = token.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+
+			if (booleanFlags.has(normalized)) {
+				result[normalized] = true;
+				i++;
+			} else if (stringFlags.has(normalized)) {
+				const next = tokens[i + 1];
+				if (!next || next.startsWith("--")) {
+					return { _parseError: `Flag ${token} requires a value` };
+				}
+				result[normalized] = next;
+				i += 2;
+			} else {
+				return { _parseError: `Unknown flag: ${token}` };
+			}
+		}
+
+		if (result.authProfile && !result.auth) {
+			result.auth = { profileAlias: result.authProfile };
+		}
+		if (result.prd && !result.prdMarkdown) {
+			result.prdMarkdown = result.prd;
+		}
+
+		return result;
+	}
+
+	/**
+	 * Shared execution path for both CLI flags and JSON context.
+	 * `pi` is passed explicitly so the function can live at module level.
+	 */
+	async function runAutotestPlan(pi, payload) {
+		const context = createAutotestContext(payload);
+		const executionPlan = buildAutotestExecutionPlan(context);
+		const browserTool = payload.execute === true
+			? pi.tools.find((t) => t.name === "morph_browser_test_url")
+			: null;
+		const shouldExecute = !!browserTool;
+		const results = [];
+
+		for (const run of executionPlan.runs) {
+			if (!executionPlan.preflight.ok) {
+				results.push({
+					name: run.subflow.name, goal: run.subflow.goal,
+					status: "BLOCKED", summary: run.input.task,
+					artifacts: [], prdAlignment: "blocked",
+					nextAction: `Resolve preflight blockers before running ${run.subflow.name}.`,
+				});
+				continue;
+			}
+			if (!shouldExecute || !browserTool) {
+				results.push({
+					name: run.subflow.name, goal: run.subflow.goal,
+					status: shouldExecute ? "BLOCKED" : "PLANNED",
+					summary: run.input.task, artifacts: [],
+					prdAlignment: shouldExecute ? "blocked" : "planned",
+					nextAction: shouldExecute
+						? `Morph browser tool is unavailable for ${run.subflow.name}.`
+						: `Execute subflow ${run.subflow.name} with morph_browser_test_url.`,
+				});
+				continue;
+			}
+
+			const toolResult = await browserTool.execute("morph-autotest", run.input, null, null, {});
+
+			let codeSearchResult = "";
+			if ((toolResult?.isError || toolResult?.data?.success === false) && pi.tools.find((t) => t.name === "warpgrep_codebase_search")) {
+				const codeSearchTool = pi.tools.find((t) => t.name === "warpgrep_codebase_search");
+				const query = buildAutotestCodeSearchQuery(run, context);
+				try {
+					const searchResult = await codeSearchTool.execute("morph-autotest-code-search", { search_term: query }, null, null, {});
+					codeSearchResult = searchResult?.content?.[0]?.text || "";
+				} catch { codeSearchResult = ""; }
+			}
+
+			results.push(mapAutotestToolResult(run, toolResult, context, codeSearchResult));
+		}
+
+		const reportContent =
+			context.output === "json"
+				? JSON.stringify(buildAutotestJSONReport({ context, preflight: executionPlan.preflight, authPath: executionPlan.authPath, results }), null, 2)
+				: buildAutotestMarkdownReport({ context, preflight: executionPlan.preflight, authPath: executionPlan.authPath, results });
+
+		return { content: [{ type: "text", text: reportContent }] };
+	}
 }

@@ -182,13 +182,19 @@ export function buildMorphSystemRoutingHint(config) {
 
 	const lines = [MORPH_ROUTING_HINT_HEADER];
 	lines.push(
+		"- This plugin adds Morph-powered tools for existing-file editing, local codebase search, public GitHub source search, browser URL testing, PR preview testing, and session compaction.",
+	);
+	lines.push(
+		"- Pick tools by job type: morph_fastapply for existing-file edits that are large/scattered, warpgrep_codebase_search for local codebase questions, warpgrep_github_search for public GitHub source questions, morph_browser_test_url for direct URL or visible UI flow testing, morph_preview_test_pr for PR preview validation with GitHub context, and Morph compaction for long session context reduction.",
+	);
+	lines.push(
 		"- Always read the target file before choosing between native edit and morph_fastapply.",
 	);
 	lines.push(
-		"- Use native edit for small exact replacements and native write for brand new files.",
+		"- Use native edit for small exact replacements, single-location edits, and most files under 100 lines; use native write for brand new files.",
 	);
 	lines.push(
-		"- Use morph_fastapply for large files, multi-location edits, or whitespace-sensitive merges after preparing marker-wrapped anchor snippets.",
+		"- Use morph_fastapply only for existing-file edits that are large, scattered, multi-location, or whitespace-sensitive after preparing 1-3 exact marker-wrapped anchor snippets from the file.",
 	);
 	lines.push(
 		"- If the model chooses a workable native tool anyway, allow it and continue instead of blocking.",
@@ -209,6 +215,9 @@ export function buildMorphSystemRoutingHint(config) {
 		}
 		lines.push(
 			"- Never call morph_fastapply with feature-level intent alone; provide code_edit as marker-wrapped file snippets using // ... existing code ....",
+		);
+		lines.push(
+			"- If the file is small or the change only touches 1-2 exact locations, prefer native edit instead of morph_fastapply.",
 		);
 		if (fallbackEnabled) {
 			lines.push(
@@ -257,9 +266,11 @@ export function buildToolRuntimeNotes(toolName, config) {
 		case "morph_fastapply": {
 			const notes = [
 				"Relative paths resolve from the active Pi cwd.",
-				"Best for large files, multi-location edits, or whitespace-sensitive merges.",
-				"Read the target file first and prepare marker-wrapped anchor snippets before calling this tool.",
-				"Use native edit for small exact replacements and native write for new files.",
+				"Use this for existing files only, especially when edits are large, scattered, multi-location, or whitespace-sensitive.",
+				"Do not use this for brand new files; use native write instead.",
+				"Read the target file first and prepare 1-3 exact marker-wrapped anchor snippets before calling this tool.",
+				"Use native edit for small exact replacements, single-location edits, and most files under 100 lines; use native write for new files.",
+				"Use dry_run first when the file is large, the merge is risky, or you want to inspect the diff preview before writing.",
 			];
 			const editMode = config.routing?.editMode || "strong";
 			if (editMode === "force") {
@@ -273,6 +284,9 @@ export function buildToolRuntimeNotes(toolName, config) {
 			}
 			notes.push(
 				"Do not call this tool with feature-level intent alone; provide code_edit using // ... existing code ... markers.",
+			);
+			notes.push(
+				"If the file is small or the change only touches 1-2 exact locations, prefer native edit instead of this tool.",
 			);
 			if (config.routing?.fallbackToNativeTools !== false) {
 				notes.push(
@@ -293,6 +307,8 @@ export function buildToolRuntimeNotes(toolName, config) {
 			const notes = [];
 			if (config.apiKey) {
 				notes.push("Searches the current Pi project worktree.");
+				notes.push("Best for local codebase questions such as architecture, ownership, routes, handlers, imports, usages, and where behavior lives.");
+				notes.push("Use this before manual rg/read workflows when you need fast codebase understanding.");
 			} else {
 				notes.push("Currently unavailable until MORPH_API_KEY is configured.");
 			}
@@ -320,6 +336,9 @@ export function buildToolRuntimeNotes(toolName, config) {
 				notes.push(
 					"Use this for public GitHub source questions, not the local workspace.",
 				);
+				notes.push(
+					"Best for understanding external libraries, SDK internals, implementation patterns, or authoritative source behavior without cloning.",
+				);
 			} else {
 				notes.push("Currently unavailable until MORPH_API_KEY is configured.");
 			}
@@ -338,6 +357,26 @@ export function buildToolRuntimeNotes(toolName, config) {
 						? "If warpgrep_github_search fails, fall back to GitHub search/file tools or web search."
 						: "Fallback: use GitHub search/file tools or web search.",
 				);
+			}
+			return notes;
+		}
+		case "morph_browser_test_url": {
+			const notes = [];
+			if (config.apiKey) {
+				notes.push("Use this for direct URLs when you need browser automation, smoke tests, click paths, or visible UI validation.");
+				notes.push("Prefer this over PR testing when you already have a concrete URL and do not need GitHub PR context.");
+			} else {
+				notes.push("Currently unavailable until MORPH_API_KEY is configured.");
+			}
+			return notes;
+		}
+		case "morph_preview_test_pr": {
+			const notes = [];
+			if (config.apiKey) {
+				notes.push("Use this for GitHub pull request preview validation with PR-aware browser automation.");
+				notes.push("Best when you want deployment discovery, PR context, check-run updates, or optional PR comments.");
+			} else {
+				notes.push("Currently unavailable until MORPH_API_KEY is configured.");
 			}
 			return notes;
 		}

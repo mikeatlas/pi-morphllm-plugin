@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added `morph_browser_test_url` for direct URL browser automation with auth payload support, sticky profile reuse, recording controls, and configurable browser execution timeouts.
+- Added `morph_preview_test_pr` for PR-native preview validation with GitHub context, replacing the older Glance-oriented tool naming.
+- Added Morph profile registry and remote profile management flows, including `/morph_profiles_list`, `/morph_profile_register`, `/morph_profile_remove`, `/morph_profiles_list_remote`, `/morph_profiles_sync`, `/morph_profile_create`, `/morph_profile_update`, and `/morph_profile_delete`.
+- Added `/morph_autotest` plus bundled `morph-autotest` and `morph-preview-pr` skills for URL-first test intake, subflow planning, and preview-focused browser validation workflows.
+- Added richer agent-facing routing guidance in the bundled prompt, README, and runtime notes so Pi can choose between FastApply, WarpGrep, browser tools, preview testing, and native fallbacks more predictably.
+
+### Changed
+- Renamed PR preview references from `glance` to `preview` across commands, prompts, skills, package metadata, and documentation.
+- Expanded JSON config support to cover browser execution timeouts, preview browser timeouts, profile registry paths, compact marker toggles, and safer enum parsing defaults.
+- Tightened Morph FastApply guidance across prompts, runtime notes, and error messages so small files and 1-2 exact-location changes are pushed more aggressively toward native `edit` instead of `morph_fastapply`.
+- Trigger automatic Morph compaction immediately when an assistant turn fails with a model context overflow error such as `context_length_exceeded`, instead of waiting for the normal proactive compaction threshold.
+- Show a dedicated UI warning when auto compaction starts because the active model exceeded its context window.
+- Improved proactive auto compaction resiliency with better scheduling guards, callback recovery handling, and clearer skip behavior when automatic compaction is disabled or no serializable history is available.
+- Refined browser/profile behavior so repeated protected runs prefer sticky profile resolution, remote profile sync uses deterministic active-key selection, and remote profile updates do not rewrite local registry metadata until the remote edit is actually confirmed.
+- Expanded `README.md` with agent-facing tool selection guidance, profile workflows, browser-testing examples, updated timeout/config documentation, and more explicit package-first installation guidance.
+- Updated stats dashboard and runtime status surfaces to expose more detailed proactive auto-compaction state and related dashboard metadata.
+
+### Removed
+- Removed the old `morph-glance-pr` skill and legacy Glance terminology from the tracked package surface.
+- Removed the outdated `plans/glance-v2-pr-native.md` planning artifact in favor of the preview-oriented workflow naming.
+
+### Tests
+- Added regression coverage for overflow-triggered auto compaction and non-overflow assistant error handling.
+- Added or expanded coverage for browser tool registration, profile commands, autotest intake and execution, config parsing, package metadata, routing hints, and updated compact/runtime note behavior.
+
 ## [0.1.9] - 2026-05-04
 
 ### Changed
