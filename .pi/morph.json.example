@@ -5,14 +5,22 @@
   "editEnabled": true,
   "warpgrepEnabled": true,
   "warpgrepGithubEnabled": true,
+  "browserUrlEnabled": true,
   "autoCompactEnabled": true,
+  "previewPrEnabled": true,
+  "soundEnabled": false,
+  "soundOnAgentEnd": true,
+  "soundOnQuestion": true,
+  "soundName": "complete1",
+  "successSoundName": "complete1",
+  "errorSoundName": "error1",
+  "soundCommand": "auto",
   "allowReadonlyAgents": false,
   "routing": {
     "editMode": "force",
     "codebaseSearchMode": "force",
     "githubSearchMode": "force",
-    "fallbackToNativeTools": true,
-    "forceMorphCompactCommand": true
+    "fallbackToNativeTools": true
   },
   "statsDashboard": {
     "enabled": false,
@@ -26,6 +34,11 @@
   "compactContextThreshold": 0.85,
   "compactPreserveRecent": 1,
   "compactRatio": 0.3,
+  "compactEmergencyThreshold": 1.0,
+  "compactTargetThreshold": 0.5,
+  "compactEmergencyRatio": 0.05,
+  "compactMaxEmergencyPasses": 3,
+  "compactMinimumTriggerRatio": 0.8,
   "timeoutMs": 30000,
   "warpGrepTimeoutMs": 60000,
   "compactTimeoutMs": 60000

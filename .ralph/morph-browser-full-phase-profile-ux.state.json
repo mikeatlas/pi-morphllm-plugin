@@ -1,0 +1,14 @@
+{
+  "name": "morph-browser-full-phase-profile-ux",
+  "taskFile": ".ralph/morph-browser-full-phase-profile-ux.md",
+  "iteration": 1,
+  "maxIterations": 8,
+  "itemsPerIteration": 6,
+  "reflectEvery": 1,
+  "reflectInstructions": "REFLECTION CHECKPOINT\n\nPause and reflect on your progress:\n1. What has been accomplished so far?\n2. What's working well?\n3. What's not working or blocking progress?\n4. Should the approach be adjusted?\n5. What are the next priorities?\n\nUpdate the task file with your reflection, then continue working.",
+  "active": false,
+  "status": "completed",
+  "startedAt": "2026-05-08T14:38:57.971Z",
+  "lastReflectionAt": 0,
+  "completedAt": "2026-05-08T14:41:24.989Z"
+}

@@ -1,190 +1,263 @@
-# Forge — Design Brief
+# Design System Inspired by Together AI
 
-A near-monochrome **dark** dev-tool homepage in the editorial-engineering tradition.
-The design reads like a calm engineering doc that happens to ship a product:
-hairline borders, a quiet dot-grid, one warm slate accent, and a serif headline
-that lets technical UI breathe around it.
+## 1. Visual Theme & Atmosphere
 
----
+Together AI's interface is a pastel-gradient dreamscape built for enterprise AI infrastructure — a design that somehow makes GPU clusters and model inference feel light, airy, and optimistic. The hero section blooms with soft pink-blue-lavender gradients and abstract, painterly illustrations that evoke clouds and flight, establishing a visual metaphor for the "AI-Native Cloud" proposition. Against this softness, the typography cuts through with precision: "The Future" display font at 64px with aggressive negative tracking (-1.92px) creates dense, authoritative headline blocks.
 
-## 1. Design principles
+The design straddles two worlds: a bright, white-canvas light side where pastel gradients and stats cards create an approachable platform overview, and a dark navy universe (`#010120` — not gray-black but a deep midnight blue) where research papers and technical content live. This dual-world approach elegantly separates the "business" messaging (light, friendly, stat-driven) from the "research" messaging (dark, serious, academic).
 
-1. **One container, one rhythm.** Every section uses the same \`.wrap\` (max-width 1200px,
-   24px gutters, 18px on small screens). Nothing escapes the rail — features,
-   timeline, code card, pricing, footer all snap to the same column.
-2. **Texture, not decoration.** No full-bleed gridlines, no panels of color.
-   A subtle radial-masked **dot grid** appears only behind hero, quote and
-   CTA sections — it dies out toward the edges so it never reads as a wallpaper.
-3. **Hairlines stay inside cards.** Dividers live on the *border of a card*,
-   never as floating page-wide lines that fight the typography.
-4. **Editorial serif × engineering mono.** Fraunces (italic optical-sized)
-   carries every display headline. Geist Mono carries every label, status,
-   commit, branch, file path. Geist (sans) carries everything else.
-5. **One accent.** A single cool off-white \`#c8d4e3\` is the only "color".
-   Status chips (\`ok / warn / bad / info\`) are restrained mineral tones, not
-   neon. They appear in pips and chips — never as fills.
+What makes Together AI distinctive is its type system. "The Future" handles all display and body text with a geometric modernist aesthetic, while "PP Neue Montreal Mono" provides uppercase labels with meticulous letter-spacing — creating a "technical infrastructure company with taste" personality. The brand accents — magenta (`#ef2cc1`) and orange (`#fc4c02`) — appear sparingly in the gradient and illustrations, never polluting the clean UI.
 
----
+**Key Characteristics:**
+- Soft pastel gradients (pink, blue, lavender) against pure white canvas
+- Deep midnight blue (`#010120`) for dark/research sections — not gray-black
+- Custom "The Future" font with aggressive negative letter-spacing throughout
+- PP Neue Montreal Mono for uppercase technical labels
+- Sharp geometry (4px, 8px radius) — not rounded, not pill
+- Magenta (#ef2cc1) + orange (#fc4c02) brand accents in illustrations only
+- Lavender (#bdbbff) as a soft secondary accent
+- Enterprise stats prominently displayed (2x, 60%, 90%)
+- Dark-blue-tinted shadows (rgba(1, 1, 32, 0.1))
 
-## 2. Color tokens
+## 2. Color Palette & Roles
 
-\`\`\`css
---bg:        #0b0d10;   /* page */
---bg-2:      #0f1216;   /* recessed surfaces (rows, code panes) */
---surface:   #14181d;   /* raised surfaces (cards, plans) */
---surface-2: #1a1f25;   /* hover / selected rows */
---fg:        #f4f5f7;   /* primary text */
---fg-soft:   rgba(244,245,247,0.66);
---fg-muted:  rgba(244,245,247,0.42);
---hairline:  rgba(244,245,247,0.08);   /* every card border */
---hairline-2:rgba(244,245,247,0.16);   /* button outlines, emphasis */
---accent:    #c8d4e3;   /* italic serif emphasis, focused chips */
---accent-2:  #7c8a9d;   /* secondary glyphs */
---ok:#6bd29a;  --warn:#e8b66a;  --bad:#e98091;  --info:#8fb6e8;
-\`\`\`
+### Primary
+- **Brand Magenta** (`#ef2cc1`): The primary brand accent — a vivid pink-magenta used in gradient illustrations and the highest-signal brand moments. Never used as UI chrome.
+- **Brand Orange** (`#fc4c02`): The secondary brand accent — a vivid orange for gradient endpoints and warm accent moments.
+- **Dark Blue** (`#010120`): The primary dark surface — a deep midnight blue-black used for research sections, footer, and dark containers. Not gray, not black — distinctly blue.
 
-**Rule:** never introduce a sixth color. If you need to differentiate, change
-*surface depth* (\`bg → bg-2 → surface → surface-2\`) before reaching for hue.
+### Secondary & Accent
+- **Soft Lavender** (`#bdbbff`): A gentle blue-violet used for subtle accents, secondary indicators, and soft UI highlights.
+- **Black 40** (`#00000066`): Semi-transparent black for de-emphasized overlays and secondary text.
 
----
+### Surface & Background
+- **Pure White** (`#ffffff`): The primary light-section page background.
+- **Dark Blue** (`#010120`): Dark-section backgrounds — research, footer, technical content.
+- **Glass Light** (`rgba(255, 255, 255, 0.12)`): Frosted glass button backgrounds on dark sections.
+- **Glass Dark** (`rgba(0, 0, 0, 0.08)`): Subtle tinted surfaces on light sections.
 
-## 3. Type system
+### Neutrals & Text
+- **Pure Black** (`#000000`): Primary text on light surfaces.
+- **Pure White** (`#ffffff`): Primary text on dark surfaces.
+- **Black 8%** (`rgba(0, 0, 0, 0.08)`): Borders and subtle containment on light surfaces.
+- **White 12%** (`rgba(255, 255, 255, 0.12)`): Borders and containment on dark surfaces.
 
-| Role            | Family       | Weight / size                                  |
-| --------------- | ------------ | ---------------------------------------------- |
-| Display (h1/h2) | **Fraunces** | 400, italic for emphasis, \`clamp\` fluid sizing |
-| Body            | **Geist**    | 400 / 500, 14–16px                             |
-| Labels, status, file paths, code | **Geist Mono** | 400 / 500, 11–13px, +0.16em letter-spacing on uppercase |
+### Gradient System
+- **Pastel Cloud Gradient**: Soft pink → lavender → soft blue gradients in hero illustrations. These appear in abstract, painterly forms — clouds, feathers, flowing shapes — that create visual warmth without literal meaning.
+- **Hero Gradient**: The hero background uses soft pastel tints layered over white, creating a dawn-like atmospheric effect.
 
-Every italic word in a headline is wrapped in \`<em>\` and tinted \`var(--accent)\`.
-That is the *only* place the accent color appears as text.
+## 3. Typography Rules
 
----
+### Font Family
+- **Primary**: `The Future`, with fallback: `Arial`
+- **Monospace / Labels**: `PP Neue Montreal Mono`, with fallback: `Georgia`
 
-## 4. Reusable primitives
+### Hierarchy
 
-The page is built from four primitives. Reproduce them once and reuse everywhere.
+| Role | Font | Size | Weight | Line Height | Letter Spacing | Notes |
+|------|------|------|--------|-------------|----------------|-------|
+| Display / Hero | The Future | 64px (4rem) | 400–500 | 1.00–1.10 (tight) | -1.92px | Maximum impact, dense blocks |
+| Section Heading | The Future | 40px (2.5rem) | 500 | 1.20 (tight) | -0.8px | Feature section titles |
+| Sub-heading | The Future | 28px (1.75rem) | 500 | 1.15 (tight) | -0.42px | Card headings |
+| Feature Title | The Future | 22px (1.38rem) | 500 | 1.15 (tight) | -0.22px | Small feature headings |
+| Body Large | The Future | 18px (1.13rem) | 400–500 | 1.30 (tight) | -0.18px | Descriptions, sections |
+| Body / Button | The Future | 16px (1rem) | 400–500 | 1.25–1.30 | -0.16px | Standard body, nav, buttons |
+| Caption | The Future | 14px (0.88rem) | 400–500 | 1.40 | normal | Metadata, descriptions |
+| Mono Label | PP Neue Montreal Mono | 16px (1rem) | 500 | 1.00 (tight) | 0.08px | Uppercase section labels |
+| Mono Small | PP Neue Montreal Mono | 11px (0.69rem) | 500 | 1.00–1.40 | 0.055–0.08px | Small uppercase tags |
+| Mono Micro | PP Neue Montreal Mono | 10px (0.63rem) | 400 | 1.40 | 0.05px | Smallest uppercase labels |
 
-### 4.1 \`.wrap\` (Page rail)
-\`\`\`css
-.wrap { max-width: 1200px; margin: 0 auto; padding: 0 24px; width: 100%; }
-@media (max-width: 640px) { .wrap { padding: 0 18px; } }
-\`\`\`
+### Principles
+- **Negative tracking everywhere**: Every size of "The Future" uses negative letter-spacing (-0.16px to -1.92px), creating consistently tight, modern text.
+- **Mono for structure**: PP Neue Montreal Mono in uppercase with positive letter-spacing creates technical "label" moments that structure the page without competing with display text.
+- **Weight 500 as emphasis**: The system uses 400 (regular) and 500 (medium) — no bold. Medium weight marks headings and emphasis.
+- **Tight line-heights throughout**: Even body text uses 1.25–1.30 line-height — tighter than typical, creating a dense, information-rich feel.
 
-### 4.2 Dot Grid texture
-A radial-masked dot pattern. Drop it as an absolutely-positioned child inside
-any section that needs depth.
+## 4. Component Stylings
 
-\`\`\`css
-.dotgrid {
-  position: absolute; inset: 0; pointer-events: none;
-  background-image: radial-gradient(circle, rgba(244,245,247,0.08) 1px, transparent 1px);
-  background-size: 22px 22px;
-  mask-image: radial-gradient(ellipse 80% 70% at 50% 40%, black 40%, transparent 100%);
-}
-\`\`\`
+### Buttons
 
-### 4.3 Avatar Group
-Overlapping 26px circles with a 2px page-color border. The fifth slot is a
-muted "+N" pill.
+**Glass on Dark**
+- Background: `rgba(255, 255, 255, 0.12)` (frosted glass)
+- Text: Pure White (`#ffffff`)
+- Radius: sharp (4px)
+- Opacity: 0.5
+- Hover: transparent dark overlay
+- Used on dark sections — subtle, glass-like
 
-### 4.4 Segmented Control
-A 3px-padded pill with an active "tab" sitting on top of a darker recess.
-Used for toolbar tabs, filter switches, and pricing cadence.
+**Dark Solid**
+- Background: Dark Blue (`#010120`) or Pure Black
+- Text: Pure White
+- Radius: sharp (4px)
+- The primary CTA on light surfaces
 
-\`\`\`css
-.segctl       { background: var(--surface); border: 1px solid var(--hairline-2); border-radius: 8px; padding: 3px; }
-.segctl .seg  { height: 28px; padding: 0 14px; border-radius: 6px; color: var(--fg-soft); }
-.segctl .seg.on { background: var(--bg); color: var(--fg); }
-\`\`\`
+**Outlined Light**
+- Border: `1px solid rgba(0, 0, 0, 0.08)`
+- Background: transparent or subtle glass
+- Text: Pure Black
+- Radius: sharp (4px)
+- Secondary actions on light surfaces
 
----
+### Cards & Containers
+- Background: Pure White or subtle glass tint
+- Border: `1px solid rgba(0, 0, 0, 0.08)` on light; `1px solid rgba(255, 255, 255, 0.12)` on dark
+- Radius: sharp (4px) for badges and small elements; comfortable (8px) for larger containers
+- Shadow: dark-blue-tinted (`rgba(1, 1, 32, 0.1) 0px 4px 10px`) — warm and subtle
+- Stats cards with large numbers prominently displayed
 
-## 5. Section anatomy (top to bottom)
+### Badges / Tags
+- Background: `rgba(0, 0, 0, 0.04)` (light) or `rgba(255, 255, 255, 0.12)` (dark)
+- Text: Black (light) or White (dark)
+- Padding: 2px 8px (compact)
+- Radius: sharp (4px)
+- Border: `1px solid rgba(0, 0, 0, 0.08)`
+- PP Neue Montreal Mono, uppercase, 16px
 
-1. **Sticky nav** — blurred dark surface, brand mark = two offset hairline squares.
-2. **Hero** — 1.1fr / 1fr two-column grid. Left: serif H1 + lede + CTA + avatar
-   social-proof. Right: a "pipeline status" card with four mono rows. Dot grid
-   behind everything.
-3. **App mock** — a full-width panel with a window-chrome toolbar (traffic
-   lights, breadcrumb, segmented control) and a sidebar + PR list.
-4. **Logo strip** — quiet hairlined band, label + 5 mono logo marks.
-5. **Feature grid** — 3-column bento. Each cell: a 140px schematic graphic
-   (bars, branch, chart) above a serif-quiet h3 + body.
-6. **Workflow timeline** — 6 rows, 3 columns: \`step / title / chips\`.
-   On mobile collapses into a single column with hairline dividers.
-7. **Code + review card** — left pane is a syntax-tinted diff (add/del rows
-   with subtle color washes), right pane is "auto + human" review comments.
-8. **Stat strip** — 4 large serif numerals, mono labels.
-9. **Integrations** — 4×2 grid of small icon cards.
-10. **Pull-quote** — centered serif blockquote, dot grid behind, avatar group
-    + name + role beneath.
-11. **Pricing** — 3 plans, middle one "feat" with a slightly raised gradient.
-12. **CTA + footer** — large serif callout over dot grid; minimal footer.
+### Navigation
+- Clean horizontal nav on white/transparent
+- Logo: Together AI wordmark
+- Links: The Future at 16px, weight 400
+- CTA: Dark solid button
+- Hover: no text-decoration
 
----
+### Image Treatment
+- Abstract pastel gradient illustrations (cloud/feather forms)
+- Product UI screenshots on dark/light surfaces
+- Team photos in editorial style
+- Research paper cards with dark backgrounds
 
-## 6. Responsive strategy
+### Distinctive Components
 
-The page has **four breakpoints** and degrades gracefully — no horizontal
-scrollbars, no clipped text, no dead grey rectangles.
+**Stats Bar**
+- Large performance metrics (2x, 60%, 90%)
+- Bold display numbers
+- Short descriptive captions beneath
+- Clean horizontal layout
 
-| Breakpoint | What changes |
-| ---------- | ------------ |
-| **≤1100px** | App-mock sidebar narrows to 200px. |
-| **≤900px**  | Nav links + ghost button hide. Hero collapses to one column. Features → 1 col. Timeline rows stack. Code card stacks. Pricing → 1 col. Stats → 2 cols. |
-| **≤720px**  | App-mock sidebar **disappears** (PR list takes full width). Toolbar wraps so the segmented control drops to its own line. Each PR row becomes a 3-area stacked card (\`ico / title checks / id avatar\`). |
-| **≤640px**  | Tightens every internal padding, reduces feature graphic height, drops code font to 11px, and converts every section-head to a vertical stack. Footer stacks. |
-| **≤380px**  | Hard cap on H1 (\`1.85rem\`) and feature graphic (\`100px\`) so even the smallest phones never overflow. |
+**Mono Section Labels**
+- PP Neue Montreal Mono, uppercase, 11px, letter-spacing 0.055px
+- Used as navigational signposts throughout the page
+- Technical, structured feel
 
-**Guidelines when extending:**
-- Always set \`min-width: 0\` on flex children that hold long mono strings.
-- Use \`text-wrap: balance\` on display H1/H2 so they never break a single
-  word vertically (this was the original mobile bug).
-- Use fluid \`clamp(min, vw, max)\` for headlines, but pick a min that holds at
-  320px — \`clamp(2rem, 6.4vw, 3.6rem)\` for H1, \`clamp(1.9rem, 3.2vw, 2.7rem)\`
-  for H2.
+**Research Section**
+- Dark Blue (#010120) background
+- White text, research paper thumbnails
+- Creates a distinct "academic" zone
 
----
+**Large Footer Logo**
+- "together" wordmark rendered at massive scale in the dark footer
+- Creates a brand-statement closing moment
 
-## 7. How to rebuild this from scratch
+## 5. Layout Principles
 
-If you want to apply the **Forge system** to your own product page, follow
-these seven steps in order:
+### Spacing System
+- Base unit: 8px
+- Scale: 1px, 2px, 4px, 8px, 10px, 12px, 16px, 20px, 24px, 32px, 44px, 48px, 80px, 100px, 120px
+- Button/badge padding: 2px 8px (compact)
+- Card internal padding: approximately 24–32px
+- Section vertical spacing: generous (80–120px)
 
-1. **Drop in the design tokens.** Paste the \`--bg / --fg / --hairline / --accent\`
-   token block into the root scope (or a scoped \`.yourname\` wrapper). Do not
-   theme individual components — let everything inherit.
-2. **Add the three font families** (Fraunces, Geist, Geist Mono) once at the
-   top of your stylesheet via Google Fonts. Set \`font-optical-sizing: auto\`
-   on the serif so it scales gracefully.
-3. **Build \`.wrap\` first.** Get the 1200/24/18 container right before you
-   write a single section. Every other layout problem traces back to an
-   inconsistent rail.
-4. **Build the four primitives** (\`btn\`, \`segctl\`, \`avatar-group\`, \`dotgrid\`)
-   in isolation. They are the entire visual vocabulary — once they look
-   correct, the rest of the page is just composition.
-5. **Compose top-down**, hero first. Lock the H1 typography (italic emphasis,
-   serif), get the eyebrow + lede + CTA rhythm right, *then* add the right-side
-   status card. Don't tune sections in isolation.
-6. **Stay greyscale** until the very end. Add the \`--ok / --warn / --bad / --info\`
-   tints last, only as 6px pips and chip dots. If a status feels weak,
-   thicken the *border*, do not saturate the color.
-7. **Test mobile at 375px and 320px before you ship.** Open DevTools, enable
-   the iPhone SE viewport, and walk every section. The rules above (text-wrap
-   balance, min-width: 0, sidebar hide at 720px) are non-negotiable.
+### Grid & Container
+- Max container width: approximately 1200px, centered
+- Hero: centered with pastel gradient background
+- Feature sections: multi-column card grids
+- Stats: horizontal row of metric cards
+- Research: dark full-width section
 
----
+### Whitespace Philosophy
+- **Optimistic breathing room**: Generous spacing between sections creates an open, inviting feel that makes enterprise AI infrastructure feel accessible.
+- **Dual atmosphere**: Light sections breathe with whitespace; dark sections are denser with content.
+- **Stats as visual anchors**: Large numbers with small captions create natural focal points.
 
-## 8. Common pitfalls
+### Border Radius Scale
+- Sharp (4px): Buttons, badges, tags, small interactive elements — the primary radius
+- Comfortable (8px): Larger containers, feature cards
 
-- ❌ Adding a second accent ("just a little blue for links"). Use \`--info\` or
-  \`--accent\` only — never introduce a true brand color.
-- ❌ Putting full-bleed horizontal lines between sections. The vertical rhythm
-  comes from \`.section\` padding, not dividers.
-- ❌ Letting mono labels grow past 13px. Once mono is body-sized it stops
-  reading as metadata and starts competing with content.
-- ❌ Wrapping serif headings in \`<strong>\` for emphasis. Always use
-  \`<em>\` + the accent color — that's the only emphasis primitive.
-- ❌ Using shadows. There are none. Depth comes from surface tokens
-  (\`bg → bg-2 → surface → surface-2\`).
+*This is a deliberately restrained radius system — no pills, no generous rounding. The sharp geometry contrasts with the soft pastel gradients.*
+
+## 6. Depth & Elevation
+
+| Level | Treatment | Use |
+|-------|-----------|-----|
+| Flat (Level 0) | No shadow, no border | Page background, text blocks |
+| Contained (Level 1) | `1px solid rgba(0,0,0,0.08)` (light) or `rgba(255,255,255,0.12)` (dark) | Cards, badges, containers |
+| Elevated (Level 2) | `rgba(1, 1, 32, 0.1) 0px 4px 10px` | Feature cards, hover states |
+| Dark Zone (Level 3) | Dark Blue (#010120) full-width background | Research, footer, technical sections |
+
+**Shadow Philosophy**: Together AI uses a single, distinctive shadow — tinted with Dark Blue (`rgba(1, 1, 32, 0.1)`) rather than generic black. This gives elevated elements a subtle blue-ish cast that ties them to the brand's midnight-blue dark mode. The shadow is soft (10px blur, 4px offset) and always downward — creating gentle paper-hover elevation.
+
+## 7. Do's and Don'ts
+
+### Do
+- Use pastel gradients (pink/blue/lavender) for hero illustrations and decorative backgrounds
+- Use Dark Blue (#010120) for dark sections — never generic gray-black
+- Apply negative letter-spacing on all "The Future" text (scaled by size)
+- Use PP Neue Montreal Mono in uppercase for section labels and technical markers
+- Keep border-radius sharp (4px) for badges and interactive elements
+- Use the dark-blue-tinted shadow for elevation
+- Maintain the light/dark section duality — business (light) vs research (dark)
+- Show enterprise stats prominently with large display numbers
+
+### Don't
+- Don't use Brand Magenta (#ef2cc1) or Brand Orange (#fc4c02) as UI colors — they're for illustrations only
+- Don't use pill-shaped or generously rounded corners — the geometry is sharp
+- Don't use generic gray-black for dark sections — always Dark Blue (#010120)
+- Don't use positive letter-spacing on "The Future" — it's always negative
+- Don't use bold (700+) weight — 400–500 is the full range
+- Don't use warm-toned shadows — always dark-blue-tinted
+- Don't reduce section spacing below 48px — the open feeling is core
+- Don't mix in additional typefaces — "The Future" + PP Neue Montreal Mono is the pair
+
+## 8. Responsive Behavior
+
+### Breakpoints
+| Name | Width | Key Changes |
+|------|-------|-------------|
+| Mobile | <479px | Compact layout, stacked everything |
+| Large Mobile | 479–767px | Single column, hamburger nav |
+| Tablet | 768–991px | 2-column grids begin |
+| Desktop | 992px+ | Full multi-column layout |
+
+### Touch Targets
+- Buttons with adequate padding
+- Card surfaces as touch targets
+- Navigation links at comfortable 16px
+
+### Collapsing Strategy
+- **Navigation**: Collapses to hamburger on mobile
+- **Hero text**: 64px → 40px → 28px progressive scaling
+- **Stats bar**: Horizontal → stacked vertical
+- **Feature grids**: Multi-column → single column
+- **Research section**: Cards stack vertically
+
+### Image Behavior
+- Pastel illustrations scale proportionally
+- Product screenshots maintain aspect ratio
+- Team photos scale within containers
+
+## 9. Agent Prompt Guide
+
+### Quick Color Reference
+- Primary Text (light): "Pure Black (#000000)"
+- Primary Text (dark): "Pure White (#ffffff)"
+- Page Background: "Pure White (#ffffff)"
+- Dark Surface: "Dark Blue (#010120)"
+- Brand Accent 1: "Brand Magenta (#ef2cc1)"
+- Brand Accent 2: "Brand Orange (#fc4c02)"
+- Soft Accent: "Soft Lavender (#bdbbff)"
+- Border (light): "rgba(0, 0, 0, 0.08)"
+
+### Example Component Prompts
+- "Create a hero section on white with soft pastel gradients (pink → lavender → blue) as background. Headline at 64px 'The Future' weight 500, line-height 1.10, letter-spacing -1.92px. Pure Black text. Include a dark blue CTA button (#010120, 4px radius)."
+- "Design a stats card: large display number (64px, weight 500) with a small caption below (14px). White background, 8px radius, dark-blue-tinted shadow (rgba(1, 1, 32, 0.1) 0px 4px 10px)."
+- "Build a section label: PP Neue Montreal Mono, 11px, weight 500, uppercase, letter-spacing 0.055px. Black text on light, white on dark."
+- "Create a dark research section: Dark Blue (#010120) background. White text, section heading at 40px 'The Future' weight 500, letter-spacing -0.8px. Cards with rgba(255, 255, 255, 0.12) border."
+- "Design a badge: 4px radius, rgba(0, 0, 0, 0.04) background, 1px solid rgba(0, 0, 0, 0.08) border, 'The Future' 16px text. Padding: 2px 8px."
+
+### Iteration Guide
+1. Always specify negative letter-spacing for "The Future" — it's scaled by size
+2. Dark sections use #010120 (midnight blue), never generic black
+3. Shadows are always dark-blue-tinted: rgba(1, 1, 32, 0.1)
+4. Mono labels are always uppercase with positive letter-spacing
+5. Keep radius sharp (4px or 8px) — no pills, no generous rounding
+6. Pastel gradients are for decoration, not UI chrome

@@ -6,7 +6,7 @@ Add a PR-aware Glance integration to `pi-morphllm-plugin` so Pi can test a pull 
 
 ## Approach
 
-Implement a new PR-native Morph tool on top of the existing extension patterns in `extensions/morph/index.js`. Reuse the current rotating `MorphClient` creation path, then add a `morph_glance_test_pr` tool that:
+Implement a new PR-native Morph tool on top of the existing extension patterns in `extensions/morph/index.js`. Reuse the current rotating `MorphClient` creation path, then add a `morph_preview_test_pr` tool that:
 
 1. accepts GitHub repo + PR identifiers and execution options,
 2. fetches PR context through `morph.github.pullRequests.get(...)`,

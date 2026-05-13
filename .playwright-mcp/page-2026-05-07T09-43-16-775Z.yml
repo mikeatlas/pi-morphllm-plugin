@@ -1,0 +1,232 @@
+- generic [ref=e2]:
+  - banner [ref=e3]:
+    - generic [ref=e4]:
+      - heading "NetQ" [level=2] [ref=e5]:
+        - link "NetQ" [ref=e6] [cursor=pointer]:
+          - /url: https://netq.me
+          - img "NetQ" [ref=e7]
+      - generic [ref=e8]:
+        - link [ref=e10] [cursor=pointer]:
+          - /url: /goodnew
+          - img [ref=e11]
+        - link [ref=e20] [cursor=pointer]:
+          - /url: https://netq.me/login
+          - img [ref=e22]
+  - list [ref=e30]:
+    - listitem [ref=e31]:
+      - link "Home" [ref=e32] [cursor=pointer]:
+        - /url: https://netq.me
+        - generic [ref=e33]: Home
+    - listitem [ref=e34]:
+      - link "PREMIUM" [ref=e35] [cursor=pointer]:
+        - /url: https://netq.me/premium
+        - generic [ref=e36]: PREMIUM
+    - listitem [ref=e37]:
+      - link "SSHWS" [ref=e38] [cursor=pointer]:
+        - /url: https://netq.me/free-ssh-servers
+        - generic [ref=e39]: SSHWS
+    - listitem [ref=e40]:
+      - link "VMess" [ref=e41] [cursor=pointer]:
+        - /url: https://netq.me/free-vmess-servers
+        - generic [ref=e42]: VMess
+    - listitem [ref=e43]:
+      - link "VLESS" [ref=e44] [cursor=pointer]:
+        - /url: https://netq.me/free-vless-servers
+        - generic [ref=e45]: VLESS
+    - listitem [ref=e46]:
+      - button "Others" [ref=e47] [cursor=pointer]:
+        - generic [ref=e48]: Others
+    - listitem [ref=e49]:
+      - button "Tools" [ref=e50] [cursor=pointer]:
+        - generic [ref=e51]: Tools
+    - listitem [ref=e52]:
+      - link "Telegram" [ref=e53] [cursor=pointer]:
+        - /url: https://t.me/+H-UVpMBCe9g5MjU1
+        - generic [ref=e54]: Telegram
+  - generic [ref=e57]:
+    - generic [ref=e59]:
+      - heading "Get secure connection and more faster." [level=1] [ref=e60]
+      - paragraph [ref=e61]: Create free tunneling premium accounts in just seconds. Featuring a built-in powerful server with unlimited high-speed bandwidth connection.
+      - button "Create Free Account" [ref=e62] [cursor=pointer]
+    - generic [ref=e64]:
+      - img "NETQ.ME WorlWide" [ref=e65]
+      - list [ref=e66]:
+        - listitem [ref=e67]: "Your IP : 114.10.41.130"
+        - listitem [ref=e68]: "Location : Ancol, Indonesia"
+        - listitem [ref=e69]: "ISP : INDOSAT Internet Network Provider"
+  - generic [ref=e70]:
+    - main [ref=e71]:
+      - generic [ref=e73]:
+        - generic [ref=e74]:
+          - generic [ref=e75]:
+            - heading "Get Free Tunneling Premium Accounts Just For Free Forever!" [level=3] [ref=e77]
+            - paragraph [ref=e79]: Secure your online activities and protect your privacy with NETQ.ME's unlimited VPN tunneling accounts. With our VPN service, you can enhance your connection security and optimize your internet browsing experience. Our service supports a variety of tunneling protocols, including V2Ray, VMess, Trojan, VLess, OpenSSH, and Wireguard, to ensure a fast and reliable connection. Join us now and experience the ultimate in fast, high-bandwidth VPN tunneling, SSH Premium, and V2Ray/XRay VPN services. Enjoy enhanced privacy and a secure, seamless online experience with NETQ.ME!
+          - generic [ref=e80]:
+            - generic [ref=e83]:
+              - generic [ref=e84]:
+                - generic [ref=e85]:
+                  - img [ref=e86]
+                  - heading "Powerful Server" [level=3] [ref=e90]
+                - paragraph [ref=e91]: Experience the best in tunneling performance with NETQ.ME's state-of-the-art servers. Get the most out of your VPN access with our powerful and advanced technology.
+              - generic [ref=e92]:
+                - generic [ref=e93]:
+                  - img [ref=e94]
+                  - heading "Enhanced Security" [level=3] [ref=e98]
+                - paragraph [ref=e99]: Protect your online privacy and secure your internet connection with NETQ.ME's advanced encryption technology. Enjoy safe browsing with our secure VPN tunnel accounts.
+              - generic [ref=e100]:
+                - generic [ref=e101]:
+                  - img [ref=e102]
+                  - heading "Unlimited Data Transfer" [level=3] [ref=e106]
+                - paragraph [ref=e107]: Stay one step ahead of cyber threats with NETQ.ME's advanced encryption method. Our encryption technology provides an impenetrable barrier against hackers, shielding your personal information and ensuring that your data remains private and secure at all times.
+              - generic [ref=e108]:
+                - generic [ref=e109]:
+                  - img [ref=e110]
+                  - heading "No Speed Limit" [level=3] [ref=e114]
+                - paragraph [ref=e115]: Unlock the full potential of your VPN access with NETQ.ME's cutting-edge servers. Our state-of-the-art technology guarantees the best tunneling performance for a seamless and secure online experience. Experience lightning-fast speeds and unparalleled security with our powerful servers.
+            - generic [ref=e116]:
+              - heading "Simple, Fast, Secure and Free !" [level=3] [ref=e117]
+              - generic:
+                - insertion:
+                  - generic:
+                    - iframe
+              - paragraph [ref=e118]: Get secure internet access with NETQ.ME's free VPN tunnel accounts. Sign up with ease and enjoy a long active period. No need to worry about running out of accounts, our accounts reset daily, giving you the opportunity to create a new one every day.
+              - paragraph [ref=e119]: Manage your VPN tunnel accounts with ease and comfort using NETQ.ME's user-friendly panel. Keep track of account details like usernames, passwords, and running ports, and make changes on the fly. Expand your account or update your password with just a few clicks, giving you complete control over your internet access.
+        - generic [ref=e120]:
+          - heading "Are you ready to join our freedom-net?" [level=2] [ref=e121]
+          - paragraph [ref=e122]: Choose what service you need
+        - generic [ref=e123]:
+          - generic [ref=e126]:
+            - generic [ref=e127]:
+              - heading "Trojan" [level=3] [ref=e128]:
+                - generic [ref=e129]: Trojan
+              - generic [ref=e130]: Best Performance
+            - list [ref=e131]:
+              - listitem [ref=e132]:
+                - img [ref=e133]
+                - text: Highest encryption
+              - listitem [ref=e136]:
+                - img [ref=e137]
+                - text: Lightweight
+              - listitem [ref=e140]:
+                - img [ref=e141]
+                - text: Unlimited Bandwidth
+              - listitem [ref=e144]:
+                - img [ref=e145]
+                - text: Total 7 Server
+            - link "Choose Server" [ref=e148] [cursor=pointer]:
+              - /url: https://netq.me/free-trojan-servers
+          - generic [ref=e151]:
+            - generic [ref=e152]:
+              - heading "Vless" [level=3] [ref=e153]:
+                - generic [ref=e154]: Vless
+              - generic [ref=e155]: Best Performance
+            - list [ref=e156]:
+              - listitem [ref=e157]:
+                - img [ref=e158]
+                - text: Highest encryption
+              - listitem [ref=e161]:
+                - img [ref=e162]
+                - text: Lightweight
+              - listitem [ref=e165]:
+                - img [ref=e166]
+                - text: Unlimited Bandwidth
+              - listitem [ref=e169]:
+                - img [ref=e170]
+                - text: Total 8 Server
+            - link "Choose Server" [ref=e173] [cursor=pointer]:
+              - /url: https://netq.me/free-vless-servers
+          - generic [ref=e176]:
+            - generic [ref=e177]:
+              - heading "Vmess" [level=3] [ref=e178]:
+                - generic [ref=e179]: Vmess
+              - generic [ref=e180]: Best Performance
+            - list [ref=e181]:
+              - listitem [ref=e182]:
+                - img [ref=e183]
+                - text: Highest encryption
+              - listitem [ref=e186]:
+                - img [ref=e187]
+                - text: Lightweight
+              - listitem [ref=e190]:
+                - img [ref=e191]
+                - text: Unlimited Bandwidth
+              - listitem [ref=e194]:
+                - img [ref=e195]
+                - text: Total 8 Server
+            - link "Choose Server" [ref=e198] [cursor=pointer]:
+              - /url: https://netq.me/free-vmess-servers
+          - generic [ref=e201]:
+            - generic [ref=e202]:
+              - heading "SSH" [level=3] [ref=e203]:
+                - generic [ref=e204]: SSH
+              - generic [ref=e205]: Best For Tunneling
+            - list [ref=e206]:
+              - listitem [ref=e207]:
+                - img [ref=e208]
+                - text: Need Additional Software
+              - listitem [ref=e211]:
+                - img [ref=e212]
+                - text: Tunneling
+              - listitem [ref=e215]:
+                - img [ref=e216]
+                - text: Unlimited Bandwidth
+              - listitem [ref=e219]:
+                - img [ref=e220]
+                - text: Total 7 Server
+            - link "Choose Server" [ref=e223] [cursor=pointer]:
+              - /url: https://netq.me/free-ssh-servers
+        - generic [ref=e226]:
+          - generic [ref=e227]: Key features
+          - heading "Many features that you can use by using our Server" [level=3] [ref=e228]
+        - generic [ref=e229]:
+          - generic [ref=e232]:
+            - img [ref=e234]
+            - heading "Private Accounts" [level=5] [ref=e239]
+            - paragraph [ref=e240]: Create your Xray VPN account with the username and password as desired.
+          - generic [ref=e243]:
+            - img [ref=e245]
+            - heading "Faster Connection" [level=5] [ref=e249]
+            - generic:
+              - insertion:
+                - generic:
+                  - iframe
+            - paragraph [ref=e250]: Our servers enhance your internet speed by minimizing PING, providing a comfortable browsing experience.
+          - generic [ref=e253]:
+            - img [ref=e255]
+            - heading "Privacy Protection" [level=5] [ref=e260]
+            - paragraph [ref=e261]: Secure your personal data and protect your online privacy with our advanced encryption technology when browsing the internet.
+          - generic [ref=e264]:
+            - img [ref=e266]
+            - heading "Free Server" [level=5] [ref=e269]
+            - paragraph [ref=e270]: This website offers free, on-demand creation of Tunneling accounts.
+          - generic [ref=e273]:
+            - img [ref=e275]
+            - heading "Risk Free" [level=5] [ref=e280]
+            - paragraph [ref=e281]: Our servers ensure that your connection remains secure while using public places such as offices, internet cafes, etc.
+          - generic [ref=e284]:
+            - img [ref=e286]
+            - heading "Always Online" [level=5] [ref=e290]
+            - paragraph [ref=e291]: Our servers are available 24/7 and offer unlimited bandwidth, providing consistent and comfortable daily use.
+    - contentinfo [ref=e292]:
+      - generic [ref=e294]:
+        - list [ref=e296]:
+          - listitem [ref=e297]:
+            - link "FAQs" [ref=e298] [cursor=pointer]:
+              - /url: https://netq.me/faqs
+          - listitem [ref=e299]:
+            - text: ·
+            - link "Terms of Service" [ref=e300] [cursor=pointer]:
+              - /url: /term-of-service
+          - listitem [ref=e301]:
+            - text: ·
+            - link "Privacy Policy" [ref=e302] [cursor=pointer]:
+              - /url: /privacy-policy
+        - list [ref=e304]:
+          - listitem [ref=e305]:
+            - text: Copyright © 2023 - 2026
+            - link "NETQ.ME production" [ref=e306] [cursor=pointer]:
+              - /url: https://netq.me
+          - listitem [ref=e307]:
+            - text: ·
+            - img [ref=e308]
+            - text: 2026-05-07 16:43:15

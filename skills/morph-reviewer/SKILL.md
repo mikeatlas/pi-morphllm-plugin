@@ -9,12 +9,37 @@ Quality gate and validation layer for Morph tool outputs, focusing on safety, co
 
 ## Purpose
 
-Evaluate Morph tool results for quality, safety, and correctness. This skill acts as a post-execution reviewer, not a blocker. It helps identify when results need human review, when fallback should have been used, or when additional validation is needed.
+Evaluate Morph tool results for quality, safety, correctness, and tool-choice fit. This skill acts as a post-execution reviewer, not a blocker. It helps identify when results need human review, when fallback should have been used, when the wrong Morph tool was chosen, or when additional validation is needed.
+
+## Plugin Capability Map
+
+This plugin adds six practical Morph capabilities to Pi:
+
+- existing-file editing through `morph_fastapply`
+- local codebase exploration through `warpgrep_codebase_search`
+- public GitHub source exploration through `warpgrep_github_search`
+- browser automation for direct URLs through `morph_browser_test_url`
+- PR-aware preview validation through `morph_preview_test_pr`
+- session compaction through Morph compact integration
+
+## Tool Choice Baseline
+
+Use this baseline when reviewing whether the chosen tool matched the task:
+
+- Existing file, large/scattered edit -> `morph_fastapply`
+- Existing file, tiny exact replacement -> native `edit`
+- Brand new file -> native `write`
+- Local codebase question -> `warpgrep_codebase_search`
+- Public GitHub source question -> `warpgrep_github_search`
+- Direct URL or visible UI flow -> `morph_browser_test_url`
+- PR preview with GitHub context -> `morph_preview_test_pr`
+- Long session context reduction -> Morph compaction
 
 ## When to Apply
 
 - After `morph_fastapply` completes (especially without dry run)
 - After `warpgrep_codebase_search` or `warpgrep_github_search` returns results
+- After `morph_browser_test_url` or `morph_preview_test_pr` returns results
 - After automatic Morph compaction runs
 - When Morph tools fall back to native Pi tools
 - Before committing changes made via Morph tools
@@ -113,6 +138,41 @@ After any Morph tool execution:
 - ✅ Fallback to native tools when WarpGrep failed
 - ✅ Multiple searches used to triangulate understanding
 - ✅ Search results informed subsequent edits appropriately
+
+### Browser Validation Quality
+
+**Check for:**
+
+1. **Tool Fit**
+   - Was `morph_browser_test_url` used for a direct URL or visible UI flow?
+   - Was `morph_preview_test_pr` used when GitHub PR context and preview discovery were needed?
+   - Should manual browser tools have been used instead due to missing credentials or preview integration?
+
+2. **Task Specificity**
+   - Was the browser task concrete enough to validate the intended behavior?
+   - Did the result actually cover the user-visible flow in question?
+   - Were important routes, buttons, or states skipped?
+
+3. **Artifacts and Evidence**
+   - Were recording artifacts available when needed?
+   - Does the summary align with the visible artifacts and claimed result?
+   - If the run failed, is the failure actionable and specific?
+
+**Red Flags:**
+
+- ❌ `morph_browser_test_url` used when the task was really PR-specific
+- ❌ `morph_preview_test_pr` used without a meaningful PR-preview validation goal
+- ❌ Browser result claimed success without validating the requested flow
+- ❌ Missing credentials or preview deployment should have triggered fallback sooner
+- ❌ Summary was too vague to support the conclusion
+
+**Green Flags:**
+
+- ✅ Tool choice matched the testing target precisely
+- ✅ Browser task was concrete and user-visible
+- ✅ Recording or artifact links support the conclusion
+- ✅ Failures are actionable and clearly scoped
+- ✅ Fallback to manual browser tools happened when Morph integration was unavailable
 
 ### Compaction Quality
 

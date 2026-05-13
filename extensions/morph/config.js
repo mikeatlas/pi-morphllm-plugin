@@ -1,11 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getDefaultProfileRegistryPath } from "./profiles.js";
 
 const DEFAULT_MORPH_BASE_URL = "https://api.morphllm.com";
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_WARPGREP_TIMEOUT_MS = 60000;
 const DEFAULT_COMPACT_TIMEOUT_MS = 60000;
+const DEFAULT_BROWSER_TIMEOUT_MS = 300000;
+const DEFAULT_BROWSER_RECORDING_TIMEOUT_MS = 300000;
+const DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS = 300000;
 const DEFAULT_STATS_DASHBOARD_PORT = 47631;
 const DEFAULT_STATS_RETENTION_DAYS = 30;
 const EXISTING_CODE_MARKER = "// ... existing code ...";
@@ -144,7 +148,16 @@ function buildDefaultJsonConfig() {
 		editEnabled: true,
 		warpgrepEnabled: true,
 		warpgrepGithubEnabled: true,
+		browserUrlEnabled: true,
 		autoCompactEnabled: true,
+		previewPrEnabled: true,
+		soundEnabled: false,
+		soundOnAgentEnd: true,
+		soundOnQuestion: true,
+		soundName: "complete1",
+		successSoundName: "complete1",
+		errorSoundName: "error1",
+		soundCommand: "auto",
 		allowReadonlyAgents: false,
 		routing: {
 			editMode: "force",
@@ -161,15 +174,24 @@ function buildDefaultJsonConfig() {
 			storagePath: "~/.pi/agent/morph-stats.jsonl",
 			retentionDays: DEFAULT_STATS_RETENTION_DAYS,
 		},
+		profileRegistryPath: getDefaultProfileRegistryPath(),
 		compactContextThreshold: 0.85,
 		compactPreserveRecent: 1,
 		compactRatio: 0.3,
+		compactEmergencyThreshold: 1.0,
+		compactTargetThreshold: 0.5,
+		compactEmergencyRatio: 0.05,
+		compactMaxEmergencyPasses: 3,
+		compactMinimumTriggerRatio: 0.8,
 		compactQuery: "Keep the current user task, accepted constraints, recent decisions, file/code context, tool outputs, and next actionable steps. Remove greetings, repetition, and irrelevant detours.",
 		compactIncludeMarkers: true,
 		compactIncludeLineRanges: true,
 		timeoutMs: DEFAULT_TIMEOUT_MS,
 		warpGrepTimeoutMs: DEFAULT_WARPGREP_TIMEOUT_MS,
 		compactTimeoutMs: DEFAULT_COMPACT_TIMEOUT_MS,
+		browserTimeoutMs: DEFAULT_BROWSER_TIMEOUT_MS,
+		browserRecordingTimeoutMs: DEFAULT_BROWSER_RECORDING_TIMEOUT_MS,
+		previewBrowserTimeoutMs: DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS,
 	};
 }
 
@@ -261,7 +283,28 @@ export function getMorphConfig(cwd = process.cwd()) {
 		),
 		warpgrepEnabled: parseBoolValue(json.warpgrepEnabled, true),
 		warpgrepGithubEnabled: parseBoolValue(json.warpgrepGithubEnabled, true),
+		browserUrlEnabled: parseBoolValue(json.browserUrlEnabled, true),
 		autoCompactEnabled: parseBoolValue(json.autoCompactEnabled, true),
+		previewPrEnabled: parseBoolValue(json.previewPrEnabled, true),
+		soundEnabled: parseBoolValue(json.soundEnabled, false),
+		soundOnAgentEnd: parseBoolValue(json.soundOnAgentEnd, true),
+		soundOnQuestion: parseBoolValue(json.soundOnQuestion, true),
+		soundName:
+			typeof json.soundName === "string" && json.soundName.trim().length > 0
+				? json.soundName.trim()
+				: "complete1",
+		successSoundName:
+			typeof json.successSoundName === "string" && json.successSoundName.trim().length > 0
+				? json.successSoundName.trim()
+				: (typeof json.soundName === "string" && json.soundName.trim().length > 0 ? json.soundName.trim() : "complete1"),
+		errorSoundName:
+			typeof json.errorSoundName === "string" && json.errorSoundName.trim().length > 0
+				? json.errorSoundName.trim()
+				: "error1",
+		soundCommand:
+			typeof json.soundCommand === "string" && json.soundCommand.trim().length > 0
+				? json.soundCommand.trim()
+				: "auto",
 		allowReadonlyAgents: parseBoolValue(json.allowReadonlyAgents, false),
 		routing: {
 			editMode: parseEnumValue(
@@ -304,12 +347,22 @@ export function getMorphConfig(cwd = process.cwd()) {
 				DEFAULT_STATS_RETENTION_DAYS,
 			),
 		},
+		profileRegistryPath: resolveConfigRelativePath(
+			fileConfig.path,
+			json.profileRegistryPath || getDefaultProfileRegistryPath(),
+			cwd,
+		),
 		compactContextThreshold: parseNumberValue(
 			json.compactContextThreshold,
 			0.85,
 		),
 		compactPreserveRecent: parseNumberValue(json.compactPreserveRecent, 1),
-		compactRatio: parseNumberValue(json.compactRatio, 0.3),
+		compactRatio: Math.max(0.05, parseNumberValue(json.compactRatio, 0.3)),
+		compactEmergencyThreshold: parseNumberValue(json.compactEmergencyThreshold, 1.0),
+		compactTargetThreshold: parseNumberValue(json.compactTargetThreshold, 0.5),
+		compactEmergencyRatio: Math.max(0.05, parseNumberValue(json.compactEmergencyRatio, 0.05)),
+		compactMaxEmergencyPasses: parseNumberValue(json.compactMaxEmergencyPasses, 3),
+		compactMinimumTriggerRatio: parseNumberValue(json.compactMinimumTriggerRatio, 0.8),
 		compactQuery:
 			typeof json.compactQuery === "string" && json.compactQuery.trim().length > 0
 				? json.compactQuery.trim()
@@ -329,12 +382,28 @@ export function getMorphConfig(cwd = process.cwd()) {
 			json.compactTimeoutMs,
 			DEFAULT_COMPACT_TIMEOUT_MS,
 		),
+		browserTimeoutMs: parseNumberValue(
+			json.browserTimeoutMs,
+			DEFAULT_BROWSER_TIMEOUT_MS,
+		),
+		browserRecordingTimeoutMs: parseNumberValue(
+			json.browserRecordingTimeoutMs,
+			DEFAULT_BROWSER_RECORDING_TIMEOUT_MS,
+		),
+		previewBrowserTimeoutMs: parseNumberValue(
+			json.previewBrowserTimeoutMs,
+			DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS,
+		),
 	};
 }
 
 export {
 	DEFAULT_MORPH_BASE_URL,
+	DEFAULT_BROWSER_TIMEOUT_MS,
+	DEFAULT_BROWSER_RECORDING_TIMEOUT_MS,
+	DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS,
 	DEFAULT_STATS_DASHBOARD_PORT,
+	getDefaultProfileRegistryPath,
 	DEFAULT_STATS_RETENTION_DAYS,
 	EXISTING_CODE_MARKER,
 	MORPH_ROUTING_HINT_HEADER,

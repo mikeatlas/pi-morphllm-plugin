@@ -5,11 +5,33 @@ description: Expert-level decision policy for morph_fastapply, warpgrep_codebase
 
 # Morph Power User
 
-Expert-level decision policy for `morph_fastapply`, `warpgrep_codebase_search`, and `warpgrep_github_search`.
+Expert-level decision policy for `morph_fastapply`, `warpgrep_codebase_search`, `warpgrep_github_search`, `morph_browser_test_url`, and `morph_preview_test_pr`.
 
 ## Purpose
 
-Guide strategic tool selection and execution patterns for Morph editing and search workflows. This skill focuses on when to use Morph tools, when to fall back, and how to maximize success rate through proper preparation.
+Guide strategic tool selection and execution patterns for Morph editing, search, and browser validation workflows. This skill focuses on what the plugin adds, when to use each Morph tool, when to fall back, and how to maximize success rate through proper preparation.
+
+## Plugin Capability Map
+
+This plugin adds six practical Morph capabilities to Pi:
+
+- existing-file editing through `morph_fastapply`
+- local codebase exploration through `warpgrep_codebase_search`
+- public GitHub source exploration through `warpgrep_github_search`
+- browser automation for direct URLs through `morph_browser_test_url`
+- PR-aware preview validation through `morph_preview_test_pr`
+- session compaction through Morph compact integration
+
+## Quick Tool Selection
+
+- Existing file, large/scattered edit -> `morph_fastapply`
+- Existing file, tiny exact replacement -> native `edit`
+- Brand new file -> native `write`
+- Local codebase question -> `warpgrep_codebase_search`
+- Public GitHub source question -> `warpgrep_github_search`
+- Direct URL or visible UI flow -> `morph_browser_test_url`
+- PR preview with GitHub context -> `morph_preview_test_pr`
+- Long session context reduction -> Morph compaction
 
 ## When to Apply
 
@@ -18,6 +40,8 @@ Guide strategic tool selection and execution patterns for Morph editing and sear
 - Public GitHub repository inspection without local cloning
 - Large file edits where exact line matching is fragile
 - Whitespace-sensitive merges (Python, YAML, Markdown)
+- Direct URL smoke tests or visible UI flow validation
+- Pull request preview validation with GitHub context
 
 ## Core Principles
 
@@ -90,18 +114,38 @@ function calculateTotal(items) {
 - "Find all usages of Z pattern"
 - Exploring unfamiliar codebases
 - Searching across multiple file types
+- Answering local codebase questions about architecture, ownership, routes, handlers, imports, or where behavior lives
 
 **Use `warpgrep_github_search` when:**
 - Inspecting public repos without cloning
 - Researching library implementation details
 - Finding usage examples in popular projects
 - Comparing approaches across different repos
+- Answering public GitHub source questions about SDK internals or authoritative implementation behavior
 
 **Fall back to native tools when:**
 - WarpGrep times out (> 60s)
 - You need exact regex matching
 - The codebase is very small (< 10 files)
 - You already know the exact file path
+
+### Browser Tool Usage
+
+**Use `morph_browser_test_url` when:**
+- You already have a concrete URL
+- You want browser automation, smoke testing, click paths, or visible UI validation
+- You do not need GitHub PR context
+
+**Use `morph_preview_test_pr` when:**
+- The task is specifically about a GitHub pull request
+- You want preview deployment discovery
+- You want PR-aware browser validation
+- You want check-run updates or optional PR comments
+
+**Fall back to manual browser tools when:**
+- Morph credentials are unavailable
+- The repository is not connected to the Morph GitHub App
+- No usable preview deployment exists for the PR
 
 ## Execution Patterns
 

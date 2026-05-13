@@ -6,11 +6,18 @@ async function readJson(path) {
 	return JSON.parse(await readFile(path, "utf8"));
 }
 
-test("package manifest exposes Pi extension entry and prompt", async () => {
+test("package manifest exposes Pi extension entry, prompt, and bundled skills", async () => {
 	const pkg = await readJson(new URL("../package.json", import.meta.url));
 	assert.equal(pkg.main, "./extensions/morph/index.js");
 	assert.deepEqual(pkg.pi.extensions, ["./extensions/morph/index.js"]);
 	assert.deepEqual(pkg.pi.prompts, ["./prompts/morph-tools.md"]);
+	assert.deepEqual(pkg.pi.skills, [
+		"./skills/morph-power-user",
+		"./skills/morph-reviewer",
+		"./skills/morph-preview-pr",
+		"./skills/morph-production-tester",
+		"./skills/morph-autotest",
+	]);
 });
 
 test("package manifest includes publish-facing metadata", async () => {
@@ -53,6 +60,18 @@ test("README documents package-first Pi usage", async () => {
 	assert.match(readme, /Small exact replacements should use native `edit`/);
 	assert.match(readme, /Brand new files should use native `write`/);
 	assert.match(readme, /Large files, multi-location edits, and whitespace-sensitive merges should use `morph_fastapply`/);
+	assert.match(readme, /## Agent-Facing Tool Guide/);
+	assert.match(readme, /Existing file, large\/scattered edit -> `morph_fastapply`/);
+	assert.match(readme, /Local codebase question -> `warpgrep_codebase_search`/);
+	assert.match(readme, /Public GitHub source question -> `warpgrep_github_search`/);
+	assert.match(readme, /Direct URL or visible UI flow -> `morph_browser_test_url`/);
+	assert.match(readme, /PR preview with GitHub context -> `morph_preview_test_pr`/);
+	assert.match(readme, /Long session context reduction -> Morph compaction/);
+	assert.match(readme, /This package includes five bundled skills/);
+	assert.match(readme, /### `morph-autotest`/);
+	assert.match(readme, /Preflight guardrails before any run starts/);
+	assert.match(readme, /Auth-path selection in this order/);
+	assert.match(readme, /Markdown report generation with per-subflow status, code-suspect hints, and next actions/);
 	assert.match(readme, /prompt-level Morph-first routing guidance without blocking native Pi tools/i);
 	assert.match(readme, /~\/\.pi\/agent\/morph\.json/);
 	assert.match(readme, /auto-creates that file on first runtime load/i);

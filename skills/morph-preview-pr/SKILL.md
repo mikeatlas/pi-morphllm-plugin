@@ -1,15 +1,15 @@
 ---
-name: morph-glance-pr
-description: Specialized skill for morph_glance_test_pr with PR-native browser verification, task formulation, and result interpretation guidance.
+name: morph-preview-pr
+description: Specialized skill for morph_preview_test_pr with PR-native browser verification, task formulation, and result interpretation guidance.
 ---
 
-# Morph Glance PR
+# Morph Preview PR
 
-Specialized skill for `morph_glance_test_pr` — PR-native browser verification with GitHub context and preview deployments.
+Specialized skill for `morph_preview_test_pr` — PR-native browser verification with GitHub context and preview deployments.
 
 ## Purpose
 
-Guide effective use of `morph_glance_test_pr` for validating pull request previews using Morph's GitHub SDK and browser automation. This skill focuses on task formulation, environment selection, and result interpretation for PR preview testing.
+Guide effective use of `morph_preview_test_pr` for validating pull request previews using Morph's GitHub SDK and browser automation. This skill focuses on task formulation, environment selection, and result interpretation for PR preview testing.
 
 ## When to Apply
 
@@ -21,7 +21,7 @@ Guide effective use of `morph_glance_test_pr` for validating pull request previe
 
 ## Prerequisites
 
-Before using `morph_glance_test_pr`:
+Before using `morph_preview_test_pr`:
 
 1. **GitHub App Installation**
    - Morph GitHub App must be installed for the repository
@@ -260,7 +260,7 @@ When a test is flaky:
 1. Identify PR (owner/repo/prNumber)
 2. Read PR description/diff
 3. Formulate focused task
-4. Run morph_glance_test_pr
+4. Run morph_preview_test_pr
 5. Review check run
 6. Address failures
 ```
@@ -330,7 +330,7 @@ jobs:
     steps:
       - name: Test PR Preview
         run: |
-          pi -c "Use morph-glance-pr skill to test PR #${{ github.event.pull_request.number }}"
+          pi -c "Use morph-preview-pr skill to test PR #${{ github.event.pull_request.number }}"
 ```
 
 ### Best Practices for CI
@@ -456,8 +456,8 @@ Focus on the updated checkout flow in this PR.
 ## Configuration Awareness
 
 This skill assumes:
-- `glancePrEnabled: true` in Morph config
-- `glanceTimeoutMs: 120000` (2 minutes) for recording
+- `previewPrEnabled: true` in Morph config
+- `previewBrowserTimeoutMs: 120000` (2 minutes) for recording
 - Morph GitHub App installed for repository
 
 Check with `/morph_status` if tool is unavailable.

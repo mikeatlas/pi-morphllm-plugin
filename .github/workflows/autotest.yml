@@ -1,0 +1,207 @@
+# morph-autotest GitHub Actions Reusable Workflow
+#
+# Usage:
+#   jobs:
+#     e2e:
+#       uses: ./.github/workflows/autotest.yml
+#       with:
+#         target: ${{ env.STAGING_URL }}
+#         prd: ./prd/checkout.md
+#         focus: checkout-flow
+#         mode: regression
+#       secrets:
+#         MORPH_API_KEY: ${{ secrets.MORPH_API_KEY }}
+#
+# Required env / secrets:
+#   MORPH_API_KEY — Morph API key from founders@morphllm.com
+#   STAGING_URL   — public staging URL (set in env, not a with: param)
+#
+# Optional with: params:
+#   target        — public URL to test (default: env.STAGING_URL)
+#   prd           — path to PRD markdown file
+#   focus         — focus area name
+#   mode          — smoke | regression | journey | focused (default: smoke)
+#   auth-profile  — auth profile name from auth-profiles.json
+#   baseline      — compare against current baseline (default: true)
+#   mark-baseline — mark this run as baseline (default: false)
+#   post-comment  — post summary comment on PR (default: false)
+#   exit-zero     — exit 0 even on partial/fail (default: false)
+
+name: "morph-autotest"
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: "Public URL to test"
+        required: false
+        type: string
+      prd:
+        description: "Path to PRD markdown file"
+        required: false
+        type: string
+      focus:
+        description: "Focus area (subflow name or feature)"
+        required: false
+        type: string
+      mode:
+        description: "Test mode: smoke, regression, journey, focused"
+        required: false
+        type: string
+        default: "smoke"
+      auth-profile:
+        description: "Auth profile name from auth-profiles.json"
+        required: false
+        type: string
+      baseline:
+        description: "Compare against current baseline"
+        required: false
+        type: boolean
+        default: true
+      mark-baseline:
+        description: "Mark this run as baseline after completion"
+        required: false
+        type: boolean
+        default: false
+      post-comment:
+        description: "Post summary comment on the PR"
+        required: false
+        type: boolean
+        default: false
+      exit-zero:
+        description: "Exit 0 even on partial/fail (for optional runs)"
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      MORPH_API_KEY:
+        description: "Morph API key"
+        required: true
+
+jobs:
+  morph-autotest:
+    name: "E2E Validation"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate inputs
+        run: |
+          if [ -z "${{ inputs.target }}" ] && [ -z "${{ env.STAGING_URL }}" ]; then
+            echo "::error::Either 'inputs.target' or env.STAGING_URL must be set"
+            exit 1
+          fi
+
+      - name: Prepare PRD
+        if: inputs.prd != ''
+        run: |
+          if [ ! -f "${{ inputs.prd }}" ]; then
+            echo "::error::PRD file not found: ${{ inputs.prd }}"
+            exit 1
+          fi
+
+      - name: Run morph-autotest
+        env:
+          MORPH_API_KEY: ${{ secrets.MORPH_API_KEY }}
+          TARGET: ${{ inputs.target || env.STAGING_URL }}
+          PRD: ${{ inputs.prd }}
+          FOCUS: ${{ inputs.focus }}
+          MODE: ${{ inputs.mode }}
+          AUTH_PROFILE: ${{ inputs.auth-profile }}
+        run: |
+          ARGS="--target $TARGET --mode ${MODE:-smoke} --yes --output json"
+
+          if [ -n "$PRD" ]; then
+            ARGS="$ARGS --prd $PRD"
+          fi
+          if [ -n "$FOCUS" ]; then
+            ARGS="$ARGS --focus $FOCUS"
+          fi
+          if [ -n "$AUTH_PROFILE" ]; then
+            ARGS="$ARGS --auth-profile $AUTH_PROFILE"
+          fi
+          if [ "${{ inputs.baseline }}" == "true" ]; then
+            ARGS="$ARGS --baseline"
+          fi
+          if [ "${{ inputs.mark-baseline }}" == "true" ]; then
+            ARGS="$ARGS --mark-baseline"
+          fi
+
+          echo "Running: pi -e . -- morph_autotest $ARGS"
+          pi -e . -- morph_autotest $ARGS > report.json
+
+      - name: Parse report
+        id: report
+        run: |
+          REPORT=$(cat report.json)
+          echo "report=$REPORT" >> $GITHUB_OUTPUT
+          OVERALL=$(echo "$REPORT" | jq -r '.overall')
+          echo "overall=$OVERALL" >> $GITHUB_OUTPUT
+          GATE=$(echo "$REPORT" | jq -r '.ci.qualityGate')
+          echo "qualityGate=$GATE" >> $GITHUB_OUTPUT
+          PASS_COUNT=$(echo "$REPORT" | jq -r '.passCount // 0')
+          echo "passCount=$PASS_COUNT" >> $GITHUB_OUTPUT
+          FAIL_COUNT=$(echo "$REPORT" | jq -r '.failCount // 0')
+          echo "failCount=$FAIL_COUNT" >> $GITHUB_OUTPUT
+
+      - name: Set commit status
+        env:
+          OVERALL: ${{ steps.report.outputs.overall }}
+          QUALITY_GATE: ${{ steps.report.outputs.qualityGate }}
+        if: always()
+        run: |
+          if [ "$QUALITY_GATE" == "PASS" ]; then
+            STATUS="success"
+          elif [ "$QUALITY_GATE" == "PARTIAL" ]; then
+            STATUS="success"
+          else
+            STATUS="failure"
+          fi
+
+          # Use GitHub's commit status API
+          curl -s -X POST \
+            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github.v3+json" \
+            https://api.github.com/repos/${{ github.repository }}/statuses/${{ github.sha }} \
+            -d "{\"state\":\"$STATUS\",\"target_url\":\"https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}\",\"description\":\"morph-autotest: ${{ steps.report.outputs.passCount }} passed, ${{ steps.report.outputs.failCount }} failed\",\"context\":\"morph-autotest\"}"
+
+      - name: Post PR comment
+        if: inputs.post-comment == true && github.event_name == 'pull_request'
+        run: |
+          COMMENT="## morph-autotest Results
+
+**${{ steps.report.outputs.overall }}** — Quality Gate: ${{ steps.report.outputs.qualityGate }}
+
+${{ steps.report.outputs.passCount }} passed | ${{ steps.report.outputs.failCount }} failed
+
+[View full report](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+
+          curl -s -X POST \
+            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github.v3+json" \
+            -H "Content-Type: application/json" \
+            https://api.github.com/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments \
+            -d "{\"body\": $(jq -Rs '.' <<< "$COMMENT")}"
+
+      - name: Upload JSON report as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: morph-autotest-report
+          path: report.json
+          retention-days: 7
+
+      - name: Fail on non-zero quality gate
+        if: steps.report.outputs.qualityGate == 'FAIL' || steps.report.outputs.qualityGate == 'BLOCKED'
+        run: |
+          echo "Quality gate: ${{ steps.report.outputs.qualityGate }}"
+          echo "::error::morph-autotest quality gate blocked this run"
+          exit 1
+
+      - name: Conditional exit
+        if: inputs.exit-zero == true && (steps.report.outputs.overall == 'PARTIAL' || steps.report.outputs.overall == 'FAIL')
+        run: |
+          echo "exit-zero is set — overriding exit code"
+          # Do not exit 1; allow the workflow to succeed

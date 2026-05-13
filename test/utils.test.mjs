@@ -61,9 +61,13 @@ test("buildMorphSystemRoutingHint includes routing modes and fallback guidance",
 		},
 	});
 
+	assert.match(hint, /This plugin adds Morph-powered tools for existing-file editing, local codebase search, public GitHub source search, browser URL testing, PR preview testing, and session compaction/);
+	assert.match(hint, /morph_fastapply for existing-file edits that are large\/scattered/);
+	assert.match(hint, /warpgrep_codebase_search for local codebase questions/);
+	assert.match(hint, /warpgrep_github_search for public GitHub source questions/);
 	assert.match(hint, /Always read the target file before choosing between native edit and morph_fastapply/);
-	assert.match(hint, /Use native edit for small exact replacements/);
-	assert.match(hint, /Use morph_fastapply for large files, multi-location edits, or whitespace-sensitive merges after preparing marker-wrapped anchor snippets/);
+	assert.match(hint, /Use native edit for small exact replacements, single-location edits, and most files under 100 lines/);
+	assert.match(hint, /Use morph_fastapply only for existing-file edits that are large, scattered, multi-location, or whitespace-sensitive after preparing 1-3 exact marker-wrapped anchor snippets from the file/);
 	assert.match(hint, /strongest morph_fastapply-first guidance/);
 	assert.match(hint, /Never call morph_fastapply with feature-level intent alone/);
 	assert.match(hint, /Strongly prefer warpgrep_codebase_search/);
@@ -82,6 +86,44 @@ test("buildToolRuntimeNotes includes routing mode and fallback guidance", () => 
 	assert.match(notes.join("\n"), /strongest warpgrep_codebase_search guidance/);
 	assert.match(notes.join("\n"), /native search tools remain available/);
 	assert.match(notes.join("\n"), /Fallback: use bash with rg/);
+});
+
+test("buildToolRuntimeNotes documents Morph tool selection guidance", () => {
+	const fastApplyNotes = buildToolRuntimeNotes("morph_fastapply", {
+		apiKey: "sk-test",
+		allowReadonlyAgents: false,
+		routing: {
+			editMode: "force",
+			fallbackToNativeTools: true,
+		},
+	});
+	assert.match(fastApplyNotes.join("\n"), /Use this for existing files only/);
+	assert.match(fastApplyNotes.join("\n"), /Do not use this for brand new files/);
+	assert.match(fastApplyNotes.join("\n"), /Use dry_run first/);
+
+	const githubNotes = buildToolRuntimeNotes("warpgrep_github_search", {
+		apiKey: "sk-test",
+		routing: {
+			githubSearchMode: "force",
+			fallbackToNativeTools: true,
+		},
+	});
+	assert.match(githubNotes.join("\n"), /public GitHub source questions/);
+	assert.match(githubNotes.join("\n"), /without cloning/);
+
+	const browserNotes = buildToolRuntimeNotes("morph_browser_test_url", {
+		apiKey: "sk-test",
+		routing: {},
+	});
+	assert.match(browserNotes.join("\n"), /direct URLs/);
+	assert.match(browserNotes.join("\n"), /visible UI validation/);
+
+	const prNotes = buildToolRuntimeNotes("morph_preview_test_pr", {
+		apiKey: "sk-test",
+		routing: {},
+	});
+	assert.match(prNotes.join("\n"), /pull request preview validation/);
+	assert.match(prNotes.join("\n"), /check-run updates/);
 });
 
 test("compactThresholdToChars respects token limit override", () => {

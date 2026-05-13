@@ -2,8 +2,8 @@ import { mkdtemp, mkdir, readFile as readFileFs, rm, writeFile } from "node:fs/p
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { withFileMutationQueue } from "@mariozechner/pi-coding-agent";
-import { Text } from "@mariozechner/pi-tui";
+import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
 	appendStatsEvent,
@@ -557,8 +557,142 @@ function isMorphCompactTooLargeError(error) {
 	return /input too large|max\s+1000000|too many tokens|token limit|413/i.test(message);
 }
 
-export async function compactMessagesWithBudget(compactClient, compactInput, config) {
+function estimateCompactInputChars(compactInput) {
+	return compactInput.reduce(
+		(total, message) => total + (message.content?.length || 0),
+		0,
+	);
+}
+
+function getNextEmergencyRatio(currentRatio) {
+	// Morph Compact API currently rejects compression_ratio below 0.05.
+	if (!Number.isFinite(currentRatio) || currentRatio <= 0) return 0.05;
+	return Math.max(0.05, currentRatio / 2);
+}
+
+function getAssistantText(message) {
+	if (!Array.isArray(message?.content)) return "";
+	return message.content
+		.filter((part) => part?.type === "text" && typeof part.text === "string")
+		.map((part) => part.text)
+		.join("\n")
+		.trim();
+}
+
+function isAssistantQuestionMessage(message) {
+	if (message?.role !== "assistant") return false;
+	const text = getAssistantText(message);
+	if (!text) return false;
+	return /\?\s*$/.test(text) || /\b(please confirm|which option|would you like|how would you like|should i|do you want)\b/i.test(text);
+}
+
+function isErroredAgentEnd(event) {
+	const messages = Array.isArray(event?.messages) ? event.messages : [];
+	return messages.some((message) => {
+		if (!message || typeof message !== "object") return false;
+		if (message.isError === true) return true;
+		if (message.role === "assistant" && message.stopReason === "error") return true;
+		return typeof message.errorMessage === "string" && message.errorMessage.trim().length > 0;
+	});
+}
+
+function resolveAgentEndSoundName(config, event) {
+	return isErroredAgentEnd(event)
+		? (config.errorSoundName || "error1")
+		: (config.successSoundName || config.soundName || "complete1");
+}
+
+function resolveBundledSoundPath(config, soundNameOverride) {
+	const requestedName = soundNameOverride || config.soundName || "complete1";
+	const safeName = String(requestedName).replace(/[^a-zA-Z0-9_-]/g, "");
+	const soundName = safeName || "complete1";
+	const fileName = soundName.endsWith(".mp3") ? soundName : `${soundName}.mp3`;
+	return path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../assets/sounds", fileName);
+}
+
+function commandExists(command) {
+	const checker = process.platform === "win32" ? "where" : "command";
+	const args = process.platform === "win32" ? [command] : ["-v", command];
+	const found = spawnSync(checker, args, { stdio: "ignore", shell: process.platform !== "win32" });
+	return found.status === 0;
+}
+
+function resolveSoundCommand(config, soundNameOverride) {
+	if (!config.soundCommand || config.soundCommand === "auto") {
+		const soundPath = resolveBundledSoundPath(config, soundNameOverride);
+		if (process.platform === "darwin") {
+			if (commandExists("afplay")) return { command: "afplay", args: [soundPath] };
+			if (commandExists("ffplay")) return { command: "ffplay", args: ["-nodisp", "-autoexit", "-loglevel", "quiet", soundPath] };
+			return null;
+		}
+		if (process.platform === "win32") {
+			return {
+				command: "powershell.exe",
+				args: [
+					"-NoProfile",
+					"-ExecutionPolicy",
+					"Bypass",
+					"-Command",
+					`Add-Type -AssemblyName presentationCore; $player = New-Object System.Windows.Media.MediaPlayer; $player.Open([Uri]'${soundPath.replace(/'/g, "''")}'); $player.Play(); Start-Sleep -Milliseconds 1800; $player.Close();`,
+				],
+			};
+		}
+		if (process.platform === "linux") {
+			for (const candidate of ["mpg123", "ffplay", "mpv", "paplay", "aplay"]) {
+				if (commandExists(candidate)) {
+					if (candidate === "mpg123") return { command: candidate, args: ["-q", soundPath] };
+					if (candidate === "ffplay") return { command: candidate, args: ["-nodisp", "-autoexit", "-loglevel", "quiet", soundPath] };
+					if (candidate === "mpv") return { command: candidate, args: ["--no-video", "--really-quiet", soundPath] };
+					return { command: candidate, args: [soundPath] };
+				}
+			}
+		}
+		return null;
+	}
+	const shell = process.platform === "win32" ? "cmd.exe" : "sh";
+	const args = process.platform === "win32" ? ["/d", "/s", "/c", config.soundCommand] : ["-c", config.soundCommand];
+	return { command: shell, args };
+}
+
+function playMorphSound(config, soundNameOverride) {
+	if (!config.soundEnabled) return false;
+	const resolved = resolveSoundCommand(config, soundNameOverride);
+	if (!resolved) return false;
+	const child = spawn(resolved.command, resolved.args, {
+		detached: true,
+		stdio: "ignore",
+	});
+	child.unref();
+	return true;
+}
+
+function isSubagentChildProcess() {
+	return process.env.PI_SUBAGENT_CHILD === "1";
+}
+
+function safeNotify(ctx, message, level = "info") {
+	try {
+		if (ctx?.hasUI) ctx.ui?.notify?.(message, level);
+	} catch {
+		// UI contexts can become stale during parallel subagent lifecycle transitions.
+	}
+}
+
+function safeSetStatus(ctx, key, value) {
+	try {
+		if (ctx?.hasUI) ctx.ui?.setStatus?.(key, value);
+	} catch {
+		// UI contexts can become stale during parallel subagent lifecycle transitions.
+	}
+}
+
+export async function compactMessagesWithBudget(compactClient, compactInput, config, options = {}) {
 	const tokenBudget = getCompactTokenBudget(config);
+	const compactQuery = options.query || config.compactQuery;
+	const rawCompactRatio = Number.isFinite(options.compressionRatio)
+		? options.compressionRatio
+		: config.compactRatio;
+	const compactRatio = Math.max(0.05, rawCompactRatio);
 	let chunks = buildCompactInputChunks(compactInput, tokenBudget);
 	if (chunks.length === 0) {
 		return { output: "", attempts: 0, chunkCount: 0, chunked: false };
@@ -574,8 +708,8 @@ export async function compactMessagesWithBudget(compactClient, compactInput, con
 				attempts += 1;
 				const result = await compactClient.compact({
 					messages: chunks[0],
-					query: config.compactQuery,
-					compressionRatio: config.compactRatio,
+					query: compactQuery,
+					compressionRatio: compactRatio,
 					preserveRecent: 0,
 					includeMarkers: config.compactIncludeMarkers,
 					includeLineRanges: config.compactIncludeLineRanges,
@@ -593,8 +727,8 @@ export async function compactMessagesWithBudget(compactClient, compactInput, con
 				attempts += 1;
 				const result = await compactClient.compact({
 					messages: chunk,
-					query: config.compactQuery,
-					compressionRatio: config.compactRatio,
+					query: compactQuery,
+					compressionRatio: compactRatio,
 					preserveRecent: 0,
 					includeMarkers: config.compactIncludeMarkers,
 					includeLineRanges: config.compactIncludeLineRanges,
@@ -621,6 +755,7 @@ export async function compactMessagesWithBudget(compactClient, compactInput, con
 					...config,
 					compactTokenLimit: maxChunkTokens,
 				},
+				options,
 			);
 			return {
 				output: nextResult.output,
@@ -1710,6 +1845,51 @@ function getMessagesFromSessionBranch(ctx) {
 	return getMessagesFromBranchEntries(branch);
 }
 
+function readAutoCompactSnapshot({
+	config,
+	clients,
+	ctx,
+	modelContextTokens,
+	branchEntries,
+}) {
+	const entriesSource = Array.isArray(branchEntries)
+		? "event.branchEntries"
+		: "ctx.sessionManager.getBranch";
+	const entries = Array.isArray(branchEntries)
+		? branchEntries
+		: ctx?.sessionManager?.getBranch?.();
+	const normalizedEntries = Array.isArray(entries) ? entries : [];
+	const messages = getMessagesFromBranchEntries(normalizedEntries);
+	const charThreshold = compactThresholdToChars(config, modelContextTokens);
+	const charCount = estimateCharsFromMessages(messages);
+	const skipReason = buildMorphCompactionSkipReason(
+		config,
+		clients,
+		messages,
+		modelContextTokens,
+	);
+	return {
+		source: Array.isArray(entries) ? entriesSource : "none",
+		entryCount: normalizedEntries.length,
+		messageCount: messages.length,
+		messages,
+		charCount,
+		charThreshold,
+		skipReason,
+	};
+}
+
+function updateAutoCompactStateSnapshot(state, snapshot, decision, triggerReason = "threshold") {
+	state.lastSnapshotSource = snapshot.source;
+	state.lastEntryCount = snapshot.entryCount;
+	state.lastMessageCount = snapshot.messageCount;
+	state.lastMeasuredChars = snapshot.charCount;
+	state.lastThresholdChars = snapshot.charThreshold;
+	state.lastSkipReason = snapshot.skipReason || "";
+	state.lastDecision = decision;
+	state.lastTriggerReason = triggerReason;
+}
+
 function getSessionKey(ctx) {
 	return (
 		ctx?.sessionManager?.getSessionFile?.() ||
@@ -1728,19 +1908,32 @@ function createAutoCompactState() {
 		lastCompletionAt: 0,
 		lastSkipAt: 0,
 		lastMeasuredChars: 0,
+		lastThresholdChars: 0,
+		lastSnapshotSource: "none",
+		lastEntryCount: 0,
+		lastMessageCount: 0,
+		lastSkipReason: "",
+		lastDecision: "initialized",
+		lastTriggerReason: "",
+		lastError: "",
+		lastCompactStats: null,
 		armed: true,
 	};
 }
 
-function finishAutoCompactAttempt(state, outcome = "skip") {
+function finishAutoCompactAttempt(state, outcome = "skip", detail = "") {
 	state.inFlight = false;
 	state.compactionInProgress = false;
 	if (outcome === "complete") {
 		state.lastCompletionAt = Date.now();
 		state.armed = false;
+		state.lastDecision = "completed";
+		state.lastError = "";
 		return;
 	}
 	state.lastSkipAt = Date.now();
+	state.lastDecision = "skipped";
+	state.lastError = detail || state.lastError || "";
 }
 
 function queueAutoCompactContinue(pi, ctx, prompt = "continue") {
@@ -1856,7 +2049,8 @@ async function runAutoCompactInternal(
 	state.lastAttemptAt = Date.now();
 	updateFooterStatus(ctx);
 	if (ctx.hasUI && reason === "context-overflow") {
-		ctx.ui.notify(
+		safeNotify(
+			ctx,
 			"Morph auto-compact triggered after context length overflow.",
 			"warning",
 		);
@@ -1979,33 +2173,62 @@ function shouldTriggerProactiveCompact({
 	if (now - state.lastCompletionAt < 5000) return false;
 	if (now - state.lastSkipAt < 5000) return false;
 
-	const messages = getMessagesFromSessionBranch(ctx);
-	const charThreshold = compactThresholdToChars(config, modelContextTokens);
-	const charCount = estimateCharsFromMessages(messages);
-	state.lastMeasuredChars = charCount;
-	shouldRearmAutoCompact(state, charCount, charThreshold);
-	if (!state.armed || charCount < charThreshold) return false;
-
-	const skipReason = buildMorphCompactionSkipReason(
+	const snapshot = readAutoCompactSnapshot({
 		config,
 		clients,
-		messages,
+		ctx,
 		modelContextTokens,
-	);
-	if (skipReason) {
-		state.lastSkipAt = now;
-		if (
-			skipReason ===
-				"There are no older messages available to compact after preserving recent context." ||
-			skipReason ===
-				"There is no serializable message content available for Morph compaction."
-		) {
-			state.armed = false;
-		}
+	});
+	updateAutoCompactStateSnapshot(state, snapshot, "checking", "threshold");
+	shouldRearmAutoCompact(state, snapshot.charCount, snapshot.charThreshold);
+	if (!state.armed) {
+		state.lastDecision = "blocked: waiting to re-arm";
+		return false;
+	}
+	if (snapshot.charCount < snapshot.charThreshold) {
+		state.lastDecision = "blocked: below threshold";
+		return false;
+	}
+	const minimumTriggerRatio = Number.isFinite(config.compactMinimumTriggerRatio)
+		? config.compactMinimumTriggerRatio
+		: 0.8;
+	const estimatedModelWindowChars = Math.max(1, modelContextTokens * ESTIMATED_CHARS_PER_TOKEN);
+	const modelWindowRatio = snapshot.charCount / estimatedModelWindowChars;
+	if (modelWindowRatio < minimumTriggerRatio) {
+		state.lastDecision = `blocked: below model-window guard (${Math.round(modelWindowRatio * 100)}% < ${Math.round(minimumTriggerRatio * 100)}%)`;
 		return false;
 	}
 
+	if (snapshot.skipReason) {
+		state.lastSkipAt = now;
+		state.lastDecision = `skipped: ${snapshot.skipReason}`;
+		return false;
+	}
+
+	state.lastDecision = "scheduled: threshold";
+	state.lastSkipReason = "";
+	state.lastError = "";
 	return true;
+}
+
+function buildEmergencyCompactQuery(config) {
+	return [
+		config.compactQuery,
+		"Emergency context recovery mode: produce a very short operational memory, not a transcript.",
+		"Keep only the current user goal, hard constraints, files touched, important decisions, unresolved errors, and next concrete steps.",
+		"Drop old tool output, repeated logs, stale exploration, greetings, reasoning detours, and obsolete alternatives.",
+		"Prefer compact bullets. Preserve exact file paths, commands, IDs, and user-approved decisions only when still needed.",
+	].join("\n");
+}
+
+function getCompactionMode(config, charCount, charThreshold) {
+	const emergencyThreshold = Number.isFinite(config.compactEmergencyThreshold)
+		? config.compactEmergencyThreshold
+		: 1.0;
+	if (charThreshold > 0 && charCount >= charThreshold * emergencyThreshold) {
+		return "emergency";
+	}
+	return "normal";
 }
 
 function buildMorphCompactionSkipReason(
@@ -2072,7 +2295,7 @@ async function runMorphCompaction(
 		if (reason) {
 			if (strict) throw new Error(reason);
 			if (ctx.hasUI) {
-				ctx.ui.notify(`Morph compact skipped: ${reason}`, "warning");
+				safeNotify(ctx, `Morph compact skipped: ${reason}`, "warning");
 			}
 			return;
 		}
@@ -2111,40 +2334,94 @@ async function runMorphCompaction(
 	try {
 		const selectedCompact = clients.compact.withSelectedApiKey?.();
 		const compactClient = selectedCompact?.client || clients.compact;
-		const result = await compactMessagesWithBudget(
-			compactClient,
-			compactInput,
-			config,
-		);
+		const inputChars = estimateCompactInputChars(compactInput);
+		const totalChars = estimateCharsFromMessages(messages);
+		const keptChars = Math.max(0, totalChars - inputChars);
+		const targetChars = Math.floor(charThreshold * config.compactTargetThreshold);
+		const mode = getCompactionMode(config, totalChars, charThreshold);
+		const maxPasses =
+			mode === "emergency"
+				? Math.max(1, Math.floor(config.compactMaxEmergencyPasses || 3))
+				: 1;
+		const passStats = [];
+		let workingInput = compactInput;
+		let compressionRatio = mode === "emergency" ? config.compactEmergencyRatio : config.compactRatio;
+		let result = null;
+		let outputChars = 0;
+		for (let pass = 1; pass <= maxPasses; pass += 1) {
+			result = await compactMessagesWithBudget(
+				compactClient,
+				workingInput,
+				config,
+				mode === "emergency"
+					? {
+						query: buildEmergencyCompactQuery(config),
+						compressionRatio,
+					}
+					: {},
+			);
+			outputChars = result.output?.length || 0;
+			const estimatedPostCompactChars = keptChars + outputChars;
+			passStats.push({
+				pass,
+				inputChars: estimateCompactInputChars(workingInput),
+				outputChars,
+				estimatedPostCompactChars,
+				compressionRatio,
+				attempts: result.attempts,
+				chunkCount: result.chunkCount,
+				chunked: result.chunked,
+			});
+			if (mode !== "emergency" || estimatedPostCompactChars <= targetChars) {
+				break;
+			}
+			if (pass >= maxPasses) break;
+			workingInput = [{ role: "assistant", content: result.output || "" }];
+			compressionRatio = getNextEmergencyRatio(compressionRatio);
+		}
 
-		const inputChars = compactInput.reduce(
-			(total, message) => total + (message.content?.length || 0),
-			0,
-		);
-		const outputChars = result.output?.length || 0;
+		const preparedTokensBefore = event.preparation?.tokensBefore;
+		const tokensBefore =
+			Number.isFinite(preparedTokensBefore) && preparedTokensBefore > 0
+				? preparedTokensBefore
+				: Math.ceil(inputChars / ESTIMATED_CHARS_PER_TOKEN);
 		return {
 			compaction: {
 				summary: result.output,
 				firstKeptEntryId: event.preparation.firstKeptEntryId,
-				tokensBefore: event.preparation.tokensBefore,
+				tokensBefore,
 			},
 			stats: {
 				messageCount: split.older.length,
 				charThreshold,
+				totalChars,
 				inputChars,
+				keptChars,
 				outputChars,
+				estimatedPostCompactChars: keptChars + outputChars,
 				savedChars: Math.max(0, inputChars - outputChars),
 				apiKey: selectedCompact?.apiKey || null,
 				chunkCount: result.chunkCount,
 				chunked: result.chunked,
-				attempts: result.attempts,
+				attempts: passStats.reduce((total, pass) => total + (pass.attempts || 0), 0),
 				tokenBudget: getCompactTokenBudget(config),
+				mode,
+				targetChars,
+				compressionRatio,
+				passes: passStats.length,
+				passStats,
+				aboveTarget: keptChars + outputChars > targetChars,
+				limitReason: keptChars > targetChars
+					? "kept context exceeds target"
+					: keptChars + outputChars > targetChars
+						? "summary remains above target after max passes"
+						: "target reached",
 			},
 		};
 	} catch (error) {
 		if (strict) throw error;
 		if (ctx.hasUI) {
-			ctx.ui.notify(`Morph compact failed: ${error.message}`, "warning");
+			safeNotify(ctx, `Morph compact failed: ${error.message}`, "warning");
 		}
 		return;
 	}
@@ -2177,6 +2454,7 @@ function ensureGlobalMorphAgentInstructionSafely(config) {
 function isExpectedMorphCompactionSkip(message) {
 	return typeof message === "string" && (
 		message.startsWith("Conversation is not long enough to compact yet") ||
+		message === "Already compacted" ||
 		message === "Morph compaction is disabled." ||
 		message === "Morph compact client is unavailable." ||
 		message === "There are no older messages available to compact after preserving recent context." ||
@@ -2197,7 +2475,8 @@ function createMorphCompactHandler(forceMorphCompactRef, strictMorphCompactRef) 
 					strictMorphCompactRef.value = false;
 					if (!ctx.hasUI) return;
 					const summary = result.summary || "Compaction finished.";
-					ctx.ui.notify(
+					safeNotify(
+						ctx,
 						`Morph compact complete: ${summary.slice(0, 240)}`,
 						"info",
 					);
@@ -2208,7 +2487,8 @@ function createMorphCompactHandler(forceMorphCompactRef, strictMorphCompactRef) 
 					strictMorphCompactRef.value = false;
 					if (!ctx.hasUI) return;
 					const message = error?.message || "Compaction failed.";
-					ctx.ui.notify(
+					safeNotify(
+						ctx,
 						isExpectedMorphCompactionSkip(message)
 							? `Morph compact skipped: ${message}`
 							: `Morph compact failed: ${message}`,
@@ -2223,7 +2503,8 @@ function createMorphCompactHandler(forceMorphCompactRef, strictMorphCompactRef) 
 				return;
 			}
 			if (ctx.hasUI && !settled) {
-				ctx.ui.notify(
+				safeNotify(
+					ctx,
 					"Triggered Morph compaction for the current session.",
 					"info",
 				);
@@ -2233,7 +2514,8 @@ function createMorphCompactHandler(forceMorphCompactRef, strictMorphCompactRef) 
 			strictMorphCompactRef.value = false;
 			if (ctx.hasUI) {
 				const message = error?.message || "Compaction failed.";
-				ctx.ui.notify(
+				safeNotify(
+					ctx,
 					isExpectedMorphCompactionSkip(message)
 						? `Morph compact skipped: ${message}`
 						: `Morph compact failed: ${message}`,
@@ -2330,6 +2612,35 @@ function formatProactiveAutoCompactStatus(state) {
 	if (state.compactionInProgress || state.inFlight) return "running";
 	if (!state.armed) return "cooldown / waiting to re-arm";
 	return "armed";
+}
+
+function formatProactiveAutoCompactDetails(state) {
+	if (!state) return "none";
+	const measured = Number.isFinite(state.lastMeasuredChars)
+		? state.lastMeasuredChars
+		: 0;
+	const threshold = Number.isFinite(state.lastThresholdChars)
+		? state.lastThresholdChars
+		: 0;
+	const percent = threshold > 0 ? Math.round((measured / threshold) * 100) : 0;
+	const parts = [
+		`status=${formatProactiveAutoCompactStatus(state)}`,
+		`source=${state.lastSnapshotSource || "none"}`,
+		`entries=${state.lastEntryCount || 0}`,
+		`messages=${state.lastMessageCount || 0}`,
+		`chars=${measured}/${threshold}${threshold > 0 ? ` (${percent}%)` : ""}`,
+		`decision=${state.lastDecision || "unknown"}`,
+	];
+	if (state.lastTriggerReason) parts.push(`trigger=${state.lastTriggerReason}`);
+	if (state.lastSkipReason) parts.push(`skip=${state.lastSkipReason}`);
+	if (state.lastError) parts.push(`error=${state.lastError}`);
+	if (state.lastCompactStats) {
+		const stats = state.lastCompactStats;
+		parts.push(
+			`lastCompact=${stats.mode || "normal"} passes ${stats.passes || 1}, total ${stats.totalChars || 0}, compactable ${stats.inputChars || 0}, kept ${stats.keptChars || 0}, output ${stats.outputChars || 0}, estimatedPost ${stats.estimatedPostCompactChars || 0}, saved ${stats.savedChars || 0}, target ${stats.targetChars || 0}, limit=${stats.limitReason || "unknown"}`,
+		);
+	}
+	return parts.join(" | ");
 }
 
 function buildStatusLines(
@@ -2556,27 +2867,37 @@ async function updateMorphSettingInteractively(ctx, cwd) {
 export default async function morphExtension(pi) {
 	const configFile = ensureMorphConfigFile(process.cwd());
 	let config = getMorphConfig(process.cwd());
-	const statsEnabled = config.statsDashboard?.enabled === true;
-	if (statsEnabled && !config.statsDashboard.token) {
+	const runningInSubagentChild = isSubagentChildProcess();
+	const runtimeConfig = runningInSubagentChild
+		? { ...config, autoCompactEnabled: false, soundEnabled: false }
+		: config;
+	const statsEnabled = !runningInSubagentChild && runtimeConfig.statsDashboard?.enabled === true;
+	if (statsEnabled && !runtimeConfig.statsDashboard.token) {
 		saveMorphConfig(
 			{ statsDashboard: { token: buildStableStatsToken() } },
 			process.cwd(),
 		);
 		config = getMorphConfig(process.cwd());
 	}
-	ensureGlobalMorphAgentInstructionSafely(config);
-	const clients = await createClients(config);
+	if (!runningInSubagentChild) {
+		ensureGlobalMorphAgentInstructionSafely(config);
+	}
+	const clients = await createClients(runtimeConfig);
 	const autoCompactStates = new Map();
 	const getRuntimeStatus = () => {
 		let proactiveAutoCompact = "inactive";
+		let proactiveAutoCompactDetails = "none";
 		for (const state of autoCompactStates.values()) {
 			const status = formatProactiveAutoCompactStatus(state);
+			const details = formatProactiveAutoCompactDetails(state);
 			if (status === "running") {
 				proactiveAutoCompact = status;
+				proactiveAutoCompactDetails = details;
 				break;
 			}
 			if (status === "armed") {
 				proactiveAutoCompact = status;
+				proactiveAutoCompactDetails = details;
 				continue;
 			}
 			if (
@@ -2584,12 +2905,13 @@ export default async function morphExtension(pi) {
 				proactiveAutoCompact !== "armed"
 			) {
 				proactiveAutoCompact = status;
+				proactiveAutoCompactDetails = details;
 			}
 		}
-		return { proactiveAutoCompact };
+		return { proactiveAutoCompact, proactiveAutoCompactDetails };
 	};
 	const statsConfig = buildStatsDashboardConfig({
-		...(config.statsDashboard || {}),
+		...(runtimeConfig.statsDashboard || {}),
 		getRuntimeStatus,
 	});
 	let statsServer = null;
@@ -2603,15 +2925,44 @@ export default async function morphExtension(pi) {
 
 	const setMorphFooterStatus = (ctx) => {
 		if (!ctx?.hasUI) return;
-		ctx.ui.setStatus(
+		safeSetStatus(
+			ctx,
 			"morph",
-			formatMorphFooterStatus(config, getRuntimeStatus().proactiveAutoCompact),
+			formatMorphFooterStatus(runtimeConfig, getRuntimeStatus().proactiveAutoCompact),
 		);
 	};
 	const setStatsServerError = (error) => {
 		const detail = error instanceof Error ? error.message : String(error);
 		statsServerError = `Morph stats dashboard failed: ${detail}`;
 	};
+
+	pi.on("agent_end", async (event) => {
+		if (runningInSubagentChild || !runtimeConfig.soundEnabled || !runtimeConfig.soundOnAgentEnd) return;
+		const lastMessage = Array.isArray(event.messages)
+			? event.messages[event.messages.length - 1]
+			: null;
+		if (isAssistantQuestionMessage(lastMessage) && !runtimeConfig.soundOnQuestion) return;
+		playMorphSound(runtimeConfig, resolveAgentEndSoundName(runtimeConfig, event));
+	});
+
+	if (runningInSubagentChild) {
+		if (runtimeConfig.fastApplyEnabled) {
+			pi.registerTool(buildMorphFastApplyTool(runtimeConfig, clients));
+		}
+		if (runtimeConfig.warpgrepEnabled) {
+			pi.registerTool(buildWarpGrepTool(runtimeConfig, clients));
+		}
+		if (runtimeConfig.warpgrepGithubEnabled) {
+			pi.registerTool(buildWarpGrepGithubTool(runtimeConfig, clients));
+		}
+		if (runtimeConfig.browserUrlEnabled) {
+			pi.registerTool(buildMorphBrowserUrlTool(runtimeConfig, clients));
+		}
+		if (runtimeConfig.previewPrEnabled) {
+			pi.registerTool(buildMorphGlancePrTool(runtimeConfig, clients));
+		}
+		return;
+	}
 
 	// Internal: create new server instance
 	const createStatsServer = async () => {
@@ -2774,17 +3125,17 @@ export default async function morphExtension(pi) {
 		if (ctx.hasUI) {
 			setMorphFooterStatus(ctx);
 			if (configFile.created && configFile.path) {
-				ctx.ui.notify(`Created Morph config at ${configFile.path}`, "info");
+				safeNotify(ctx, `Created Morph config at ${configFile.path}`, "info");
 			}
 			if (statsServerError) {
-				ctx.ui.notify(statsServerError, "warning");
+				safeNotify(ctx, statsServerError, "warning");
 			}
 		}
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
 		if (ctx.hasUI) {
-			ctx.ui.setStatus("morph", undefined);
+			safeSetStatus(ctx, "morph", undefined);
 		}
 		activeSessionCount = Math.max(0, activeSessionCount - 1);
 		autoCompactStates.delete(getSessionKey(ctx));
@@ -2792,6 +3143,7 @@ export default async function morphExtension(pi) {
 	});
 
 	pi.on("before_agent_start", async (event) => {
+		modelContextTokens = event.model?.contextWindow || modelContextTokens;
 		const hint = buildMorphSystemRoutingHint(config);
 		if (!hint || event.systemPrompt.includes("Morph plugin routing hints:")) {
 			return;
@@ -2857,13 +3209,13 @@ export default async function morphExtension(pi) {
 	});
 
 	pi.on("message_end", async (event, ctx) => {
-		if (event.message?.role !== "assistant") return;
+		if (!["assistant", "toolResult"].includes(event.message?.role)) return;
 		const sessionKey = getSessionKey(ctx);
 		const autoCompactState =
 			autoCompactStates.get(sessionKey) || createAutoCompactState();
 		autoCompactStates.set(sessionKey, autoCompactState);
 
-		const shouldForceForError = shouldForceCompactForAssistantError({
+		const shouldForceForError = event.message?.role === "assistant" && shouldForceCompactForAssistantError({
 			config,
 			clients,
 			message: event.message,
@@ -2871,6 +3223,12 @@ export default async function morphExtension(pi) {
 			forceMorphCompactRef,
 			strictMorphCompactRef,
 		});
+		if (shouldForceForError) {
+			autoCompactState.lastDecision = "scheduled: context-overflow";
+			autoCompactState.lastTriggerReason = "context-overflow";
+			autoCompactState.lastSkipReason = "";
+			autoCompactState.lastError = "";
+		}
 		if (
 			!shouldForceForError &&
 			!shouldTriggerProactiveCompact({
@@ -2915,10 +3273,29 @@ export default async function morphExtension(pi) {
 			autoCompactState.inFlight = false;
 			autoCompactState.compactionInProgress = false;
 			autoCompactState.lastCompletionAt = Date.now();
-			autoCompactState.lastMeasuredChars = estimateCharsFromMessages(
-				getMessagesFromBranchEntries(event.branchEntries),
+			updateAutoCompactStateSnapshot(
+				autoCompactState,
+				readAutoCompactSnapshot({
+					config,
+					clients,
+					ctx,
+					modelContextTokens,
+					branchEntries: event.branchEntries,
+				}),
+				result ? "completed" : "skipped: no compaction result",
+				forceMorphCompact ? "manual" : "auto",
 			);
 			autoCompactState.armed = false;
+			if (result?.stats) {
+				autoCompactState.lastCompactStats = result.stats;
+				if (ctx.hasUI) {
+					safeNotify(
+						ctx,
+						`Morph compact saved ${result.stats.savedChars} chars; total ${result.stats.totalChars}, compactable ${result.stats.inputChars}, kept ${result.stats.keptChars}, estimated post-compact ${result.stats.estimatedPostCompactChars}, target ${result.stats.targetChars}, mode ${result.stats.mode}, passes ${result.stats.passes}, limit ${result.stats.limitReason}.`,
+						result.stats.aboveTarget ? "warning" : "info",
+					);
+				}
+			}
 			setMorphFooterStatus(ctx);
 			if (!result) return;
 			if (statsEnabled) {
@@ -2945,10 +3322,12 @@ export default async function morphExtension(pi) {
 			autoCompactState.inFlight = false;
 			autoCompactState.compactionInProgress = false;
 			autoCompactState.lastSkipAt = Date.now();
+			autoCompactState.lastDecision = `error: ${message}`;
+			autoCompactState.lastError = message;
 			setMorphFooterStatus(ctx);
 			if (forceMorphCompact && isExpectedMorphCompactionSkip(message)) {
 				if (ctx.hasUI) {
-					ctx.ui.notify(`Morph compact skipped: ${message}`, "info");
+					safeNotify(ctx, `Morph compact skipped: ${message}`, "info");
 				}
 				return;
 			}
@@ -2960,12 +3339,11 @@ export default async function morphExtension(pi) {
 		description: "Show Morph plugin configuration status and test the configured Morph API key",
 		handler: async (_args, ctx) => {
 			if (ctx.hasUI) {
-				ctx.ui.notify("Running Morph API live test...", "info");
+				safeNotify(ctx, "Running Morph API live test...", "info");
 			}
 			const apiProbeStatus = await probeMorphApi(config, clients);
-			const proactiveAutoCompactStatus = formatProactiveAutoCompactStatus(
-				autoCompactStates.get(getSessionKey(ctx)),
-			);
+			const runtimeStatus = getRuntimeStatus();
+			const proactiveAutoCompactStatus = runtimeStatus.proactiveAutoCompact;
 			const lines = buildStatusLines(
 				config,
 				clients,
@@ -2973,9 +3351,12 @@ export default async function morphExtension(pi) {
 				apiProbeStatus,
 				proactiveAutoCompactStatus,
 			);
+			lines.push(
+				`Proactive auto compact details: ${runtimeStatus.proactiveAutoCompactDetails}`,
+			);
 			const message = formatStatusMessage(lines);
 			if (ctx.hasUI) {
-				ctx.ui.notify(message, "info");
+				safeNotify(ctx, message, "info");
 			}
 		},
 	});
@@ -3016,11 +3397,11 @@ export default async function morphExtension(pi) {
 				if (statsServer) {
 					const openResult = await tryOpenUrl(statsServer.url);
 					if (!openResult.ok && ctx.hasUI) {
-						ctx.ui.notify(`Could not auto-open browser: ${openResult.reason}`, "warning");
+						safeNotify(ctx, `Could not auto-open browser: ${openResult.reason}`, "warning");
 					}
 				}
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "info");
+					safeNotify(ctx, message, "info");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3036,8 +3417,9 @@ export default async function morphExtension(pi) {
 			}
 			const result = await updateMorphSettingInteractively(ctx, process.cwd());
 			if (result) {
-				ctx.ui.notify(result, "info");
-				ctx.ui.notify(
+				safeNotify(ctx, result, "info");
+				safeNotify(
+					ctx,
 					"Restart or reload the extension/session to pick up updated Morph settings and refresh Morph clients if credentials or key files changed.",
 					"info",
 				);
@@ -3049,12 +3431,12 @@ export default async function morphExtension(pi) {
 		description: "Run real Morph self-tests against FastApply, WarpGrep, GitHub search, and compact",
 		handler: async (_args, ctx) => {
 			if (ctx.hasUI) {
-				ctx.ui.notify("Running Morph self-test...", "info");
+				safeNotify(ctx, "Running Morph self-test...", "info");
 			}
 			const results = await runMorphSelfTest(config, clients, process.cwd());
 			const message = formatSelfTestMessage(results);
 			if (ctx.hasUI) {
-				ctx.ui.notify(message, "info");
+				safeNotify(ctx, message, "info");
 			}
 		},
 	});
@@ -3090,7 +3472,7 @@ export default async function morphExtension(pi) {
 					"- No local profile entries registered yet.",
 				].join("\n");
 			if (ctx.hasUI) {
-				ctx.ui.notify(message, "info");
+				safeNotify(ctx, message, "info");
 				return;
 			}
 			return { content: [{ type: "text", text: message }] };
@@ -3107,7 +3489,7 @@ export default async function morphExtension(pi) {
 					? "Morph profile register intake started. I will gather the minimum fields, then give you the exact register command."
 					: "Could not start interactive intake automatically. Next step: provide profileId, alias, createdWithApiKeyFingerprint, and any optional host/model metadata.";
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, started ? "info" : "warning");
+					safeNotify(ctx, message, started ? "info" : "warning");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3118,7 +3500,7 @@ export default async function morphExtension(pi) {
 			} catch (error) {
 				const message = `Invalid JSON for morph_profile_register: ${error.message}`;
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3138,7 +3520,7 @@ export default async function morphExtension(pi) {
 					: null,
 			].filter(Boolean).join("\n");
 			if (ctx.hasUI) {
-				ctx.ui.notify(message, "info");
+				safeNotify(ctx, message, "info");
 				return;
 			}
 			return { content: [{ type: "text", text: message }] };
@@ -3155,7 +3537,7 @@ export default async function morphExtension(pi) {
 					? "Morph profile remove intake started. I will confirm which local binding should be removed before forming the command."
 					: "Could not start interactive intake automatically. Next step: provide profileAlias or profileId for the local binding you want to remove.";
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, started ? "info" : "warning");
+					safeNotify(ctx, message, started ? "info" : "warning");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3166,7 +3548,7 @@ export default async function morphExtension(pi) {
 			} catch (error) {
 				const message = `Invalid JSON for morph_profile_remove: ${error.message}`;
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3180,7 +3562,7 @@ export default async function morphExtension(pi) {
 					"- No local entry matched the requested profileId/profileAlias.",
 				].join("\n");
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "warning");
+					safeNotify(ctx, message, "warning");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3195,7 +3577,7 @@ export default async function morphExtension(pi) {
 				"- Remote Morph profile was not touched.",
 			].filter(Boolean).join("\n");
 			if (ctx.hasUI) {
-				ctx.ui.notify(message, "info");
+				safeNotify(ctx, message, "info");
 				return;
 			}
 			return { content: [{ type: "text", text: message }] };
@@ -3211,7 +3593,7 @@ export default async function morphExtension(pi) {
 					"configure Morph credentials before listing remote browser profiles.",
 				);
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3229,7 +3611,7 @@ export default async function morphExtension(pi) {
 					`- listRepos failed: ${error.message}`,
 				].join("\n");
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3262,7 +3644,7 @@ export default async function morphExtension(pi) {
 				repoBlocks.length ? repoBlocks.join("\n") : "- No remote repos returned",
 			].join("\n");
 			if (ctx.hasUI) {
-				ctx.ui.notify(message, "info");
+				safeNotify(ctx, message, "info");
 				return;
 			}
 			return { content: [{ type: "text", text: message }] };
@@ -3278,7 +3660,7 @@ export default async function morphExtension(pi) {
 					? "Morph profile create intake started. I will gather the minimum fields, then give you the exact create command."
 					: "Could not start interactive intake automatically. Next step: provide repoId, profile name, alias, and optional hostPattern/preferredModel so I can form the create command.";
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, started ? "info" : "warning");
+					safeNotify(ctx, message, started ? "info" : "warning");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3289,7 +3671,7 @@ export default async function morphExtension(pi) {
 					"configure Morph credentials before creating remote browser profiles.",
 				);
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3303,7 +3685,7 @@ export default async function morphExtension(pi) {
 					"Policy: remote create uses the first configured API key deterministically, then persists its real fingerprint into local sticky metadata.",
 				].join("\n");
 				if (ctx.hasUI) {
-					ctx.ui.notify(usage, "warning");
+					safeNotify(ctx, usage, "warning");
 					return;
 				}
 				return { content: [{ type: "text", text: usage }] };
@@ -3314,7 +3696,7 @@ export default async function morphExtension(pi) {
 			} catch (error) {
 				const message = `Invalid JSON for morph_profile_create: ${error.message}`;
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3335,7 +3717,7 @@ export default async function morphExtension(pi) {
 					`- error: ${error.message}`,
 				].join("\n");
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3348,7 +3730,7 @@ export default async function morphExtension(pi) {
 					"- error: Morph profile creation returned no profile id.",
 				].join("\n");
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3377,7 +3759,7 @@ export default async function morphExtension(pi) {
 				`- registryPath: ${config.profileRegistryPath}`,
 			].filter(Boolean).join("\n");
 			if (ctx.hasUI) {
-				ctx.ui.notify(message, "info");
+				safeNotify(ctx, message, "info");
 				return;
 			}
 			return { content: [{ type: "text", text: message }] };
@@ -3393,7 +3775,7 @@ export default async function morphExtension(pi) {
 					? "Morph profile update intake started. I will ask for the target profile and only the fields you want changed."
 					: "Could not start interactive intake automatically. Next step: provide profileAlias or profileId and the fields you want changed.";
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, started ? "info" : "warning");
+					safeNotify(ctx, message, started ? "info" : "warning");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3404,7 +3786,7 @@ export default async function morphExtension(pi) {
 					"configure Morph credentials before updating remote browser profiles.",
 				);
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3418,7 +3800,7 @@ export default async function morphExtension(pi) {
 					"Note: this opens the remote Morph edit/setup flow first; local registry metadata is not treated as confirmed until you explicitly register or sync afterward.",
 				].join("\n");
 				if (ctx.hasUI) {
-					ctx.ui.notify(usage, "warning");
+					safeNotify(ctx, usage, "warning");
 					return;
 				}
 				return { content: [{ type: "text", text: usage }] };
@@ -3429,7 +3811,7 @@ export default async function morphExtension(pi) {
 			} catch (error) {
 				const message = `Invalid JSON for morph_profile_update: ${error.message}`;
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3438,7 +3820,7 @@ export default async function morphExtension(pi) {
 			if (!resolution.ok) {
 				const message = `Morph remote profile update failed: ${resolution.reason}`;
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3463,7 +3845,7 @@ export default async function morphExtension(pi) {
 				"- Local registry was not rewritten yet. After the remote update is confirmed, run /morph_profile_register or /morph_profiles_sync to persist matching local metadata.",
 			].filter(Boolean).join("\n");
 			if (ctx.hasUI) {
-				ctx.ui.notify(message, "info");
+				safeNotify(ctx, message, "info");
 				return;
 			}
 			return { content: [{ type: "text", text: message }] };
@@ -3479,7 +3861,7 @@ export default async function morphExtension(pi) {
 					? "Morph profile sync intake started. I will gather the repo context, then give you the exact sync command."
 					: "Could not start interactive intake automatically. Next step: provide repoId and any optional defaults like repoFullName or hostPattern.";
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, started ? "info" : "warning");
+					safeNotify(ctx, message, started ? "info" : "warning");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3490,7 +3872,7 @@ export default async function morphExtension(pi) {
 					"configure Morph credentials before syncing remote browser profiles.",
 				);
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3504,7 +3886,7 @@ export default async function morphExtension(pi) {
 					"Policy: remote sync uses the first configured API key deterministically, then stamps its real fingerprint into newly merged local entries.",
 				].join("\n");
 				if (ctx.hasUI) {
-					ctx.ui.notify(usage, "warning");
+					safeNotify(ctx, usage, "warning");
 					return;
 				}
 				return { content: [{ type: "text", text: usage }] };
@@ -3515,7 +3897,7 @@ export default async function morphExtension(pi) {
 			} catch (error) {
 				const message = `Invalid JSON for morph_profiles_sync: ${error.message}`;
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3534,7 +3916,7 @@ export default async function morphExtension(pi) {
 					`- error: ${error.message}`,
 				].join("\n");
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3559,7 +3941,7 @@ export default async function morphExtension(pi) {
 				`- registryPath: ${config.profileRegistryPath}`,
 			].filter(Boolean).join("\n");
 			if (ctx.hasUI) {
-				ctx.ui.notify(message, "info");
+				safeNotify(ctx, message, "info");
 				return;
 			}
 			return { content: [{ type: "text", text: message }] };
@@ -3575,7 +3957,7 @@ export default async function morphExtension(pi) {
 					? "Morph profile delete intake started. I will confirm which profile should be removed before forming the delete command."
 					: "Could not start interactive intake automatically. Next step: provide profileAlias or profileId for the profile you want to delete.";
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, started ? "info" : "warning");
+					safeNotify(ctx, message, started ? "info" : "warning");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3586,7 +3968,7 @@ export default async function morphExtension(pi) {
 					"configure Morph credentials before deleting remote browser profiles.",
 				);
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3598,7 +3980,7 @@ export default async function morphExtension(pi) {
 					"Required: profileId or profileAlias",
 				].join("\n");
 				if (ctx.hasUI) {
-					ctx.ui.notify(usage, "warning");
+					safeNotify(ctx, usage, "warning");
 					return;
 				}
 				return { content: [{ type: "text", text: usage }] };
@@ -3609,7 +3991,7 @@ export default async function morphExtension(pi) {
 			} catch (error) {
 				const message = `Invalid JSON for morph_profile_delete: ${error.message}`;
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3618,7 +4000,7 @@ export default async function morphExtension(pi) {
 			if (!resolution.ok) {
 				const message = `Morph remote profile delete failed: ${resolution.reason}`;
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3636,7 +4018,7 @@ export default async function morphExtension(pi) {
 					`- error: ${error.message}`,
 				].join("\n");
 				if (ctx.hasUI) {
-					ctx.ui.notify(message, "error");
+					safeNotify(ctx, message, "error");
 					return;
 				}
 				return { content: [{ type: "text", text: message }] };
@@ -3652,7 +4034,7 @@ export default async function morphExtension(pi) {
 				`- removedLocalEntries: ${nextRegistry.removedCount}`,
 			].filter(Boolean).join("\n");
 			if (ctx.hasUI) {
-				ctx.ui.notify(message, "info");
+				safeNotify(ctx, message, "info");
 				return;
 			}
 			return { content: [{ type: "text", text: message }] };

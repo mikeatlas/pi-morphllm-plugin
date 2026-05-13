@@ -101,6 +101,11 @@ test("prefers global ~/.pi/agent/morph.json over project files", async () => {
 		assert.equal(config.apiKey, "global-key");
 		assert.equal(config.baseUrl, "https://global.example.com");
 		assert.equal(config.autoCompactEnabled, false);
+		assert.equal(config.previewPrEnabled, true);
+		assert.equal(config.browserTimeoutMs, 300000);
+		assert.equal(config.browserRecordingTimeoutMs, 300000);
+		assert.equal(config.previewBrowserTimeoutMs, 300000);
+		assert.equal(config.profileRegistryPath, path.join(tempHome, ".pi", "agent", "morph-profiles.json"));
 		assert.equal(config.routing.editMode, "force");
 		assert.equal(config.routing.codebaseSearchMode, "force");
 		assert.equal(config.routing.githubSearchMode, "force");
@@ -149,6 +154,11 @@ test("loads config from .pi/morph.json when global config is absent", async () =
 		assert.equal(config.apiKey, "json-key");
 		assert.equal(config.baseUrl, "https://json.example.com");
 		assert.equal(config.autoCompactEnabled, false);
+		assert.equal(config.previewPrEnabled, true);
+		assert.equal(config.browserTimeoutMs, 300000);
+		assert.equal(config.browserRecordingTimeoutMs, 300000);
+		assert.equal(config.previewBrowserTimeoutMs, 300000);
+		assert.equal(config.profileRegistryPath, path.join(tempHome, ".pi", "agent", "morph-profiles.json"));
 		assert.equal(config.warpGrepTimeoutMs, 12345);
 		assert.equal(config.routing.editMode, "force");
 		assert.equal(config.routing.codebaseSearchMode, "force");
@@ -222,6 +232,11 @@ test("ensureMorphConfigFile creates global config by default", async () => {
 		assert.equal(json.routing.editMode, "force");
 		assert.equal(json.routing.codebaseSearchMode, "force");
 		assert.equal(json.routing.githubSearchMode, "force");
+		assert.equal(json.previewPrEnabled, true);
+		assert.equal(json.browserTimeoutMs, 300000);
+		assert.equal(json.browserRecordingTimeoutMs, 300000);
+		assert.equal(json.previewBrowserTimeoutMs, 300000);
+		assert.equal(json.profileRegistryPath, path.join(tempHome, ".pi", "agent", "morph-profiles.json"));
 		assert.equal(json.statsDashboard.enabled, false);
 		assert.equal(json.statsDashboard.port, 47631);
 		assert.equal(json.statsDashboard.autoOpen, true);
@@ -229,6 +244,39 @@ test("ensureMorphConfigFile creates global config by default", async () => {
 		assert.equal(typeof json.compactQuery, "string");
 		assert.equal(json.compactIncludeMarkers, true);
 		assert.equal(json.compactIncludeLineRanges, true);
+	} finally {
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempDir, { recursive: true, force: true });
+	}
+});
+
+test("parses browser, preview browser timeouts, and profile registry path from config", async () => {
+	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-config-"));
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const previousHome = process.env.HOME;
+	process.env.HOME = tempHome;
+	await writeFile(
+		path.join(tempDir, "morph.config.json"),
+		JSON.stringify({
+			browserUrlEnabled: false,
+			browserTimeoutMs: 30000,
+			browserRecordingTimeoutMs: 50000,
+			previewPrEnabled: false,
+			previewBrowserTimeoutMs: 45000,
+			profileRegistryPath: "./state/profiles.json",
+		}),
+		"utf8",
+	);
+	try {
+		const config = await loadConfig(tempDir);
+		assert.equal(config.browserUrlEnabled, false);
+		assert.equal(config.browserTimeoutMs, 30000);
+		assert.equal(config.browserRecordingTimeoutMs, 50000);
+		assert.equal(config.previewPrEnabled, false);
+		assert.equal(config.previewBrowserTimeoutMs, 45000);
+		assert.equal(config.profileRegistryPath, path.join(tempDir, "state", "profiles.json"));
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;
 		else process.env.HOME = previousHome;

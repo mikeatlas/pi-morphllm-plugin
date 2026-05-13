@@ -29,6 +29,7 @@
     "prompts",
     "skills",
     "images",
+    "assets",
     "README.md"
   ],
   "pi": {
@@ -41,8 +42,9 @@
     "skills": [
       "./skills/morph-power-user",
       "./skills/morph-reviewer",
-      "./skills/morph-glance-pr",
-      "./skills/morph-production-tester"
+      "./skills/morph-preview-pr",
+      "./skills/morph-production-tester",
+      "./skills/morph-autotest"
     ]
   },
   "scripts": {
@@ -52,9 +54,9 @@
     "@morphllm/morphsdk": "^0.2.160"
   },
   "peerDependencies": {
-    "@mariozechner/pi-ai": "*",
-    "@mariozechner/pi-coding-agent": "*",
-    "@mariozechner/pi-tui": "*",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
   "license": "MIT"
