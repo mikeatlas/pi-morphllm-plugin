@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { formatToolRepairSuggestion, suggestToolRepairWithFastModel } from "../ai.js";
 import { EXISTING_CODE_MARKER } from "../config.js";
 import { isReadonlyAgent, readFile, resolvePath } from "../paths.js";
 import { errorResult, renderMorphCall, renderMorphResult, textResult } from "../result.js";
@@ -55,6 +56,20 @@ export function buildMorphFastApplyTool(config, clients) {
             const normalizedCodeEdit = normalizeCodeEditInput(params.code_edit);
             const absolutePath = resolvePath(ctx, params.target_filepath);
             const dryRun = Boolean(params.dry_run);
+            const buildRepairMessage = async (error, context = {}) => {
+                const suggestion = await suggestToolRepairWithFastModel(config, clients, {
+                    toolName: "morph_fastapply",
+                    error,
+                    context: {
+                        path: params.target_filepath,
+                        instructions: params.instructions,
+                        dryRun,
+                        codeEditChars: normalizedCodeEdit.length,
+                        ...context,
+                    },
+                });
+                return `${error}${formatToolRepairSuggestion(suggestion)}`;
+            };
             return withFileMutationQueue(absolutePath, async () => {
                 let originalCode = "";
                 let exists = true;
@@ -65,7 +80,7 @@ export function buildMorphFastApplyTool(config, clients) {
                     exists = false;
                 }
                 if (!exists) {
-                    return errorResult(`File not found: ${params.target_filepath}. Use native write for new files.`);
+                    return errorResult(await buildRepairMessage(`File not found: ${params.target_filepath}. Use native write for new files.`, { failureKind: "file_not_found" }));
                 }
                 const originalLineCount = originalCode.length === 0 ? 0 : originalCode.split("\n").length;
                 if (originalLineCount > 10 &&
@@ -73,7 +88,7 @@ export function buildMorphFastApplyTool(config, clients) {
                     const smallFileHint = originalLineCount < 100
                         ? ` This file is ${originalLineCount} lines; add precise anchors for morph_fastapply unless the change is a tiny exact one-block replacement.`
                         : "";
-                    return errorResult(`Missing ${EXISTING_CODE_MARKER} markers for existing ${originalLineCount}-line file: ${params.target_filepath}. Next step: read the file, copy 1-3 exact anchor snippets around the intended edits, wrap unchanged regions with ${EXISTING_CODE_MARKER}, then retry morph_fastapply. If the change is a tiny exact one-block replacement, use native edit instead; otherwise add anchors and retry.${smallFileHint}`);
+                    return errorResult(await buildRepairMessage(`Missing ${EXISTING_CODE_MARKER} markers for existing ${originalLineCount}-line file: ${params.target_filepath}. Next step: read the file, copy 1-3 exact anchor snippets around the intended edits, wrap unchanged regions with ${EXISTING_CODE_MARKER}, then retry morph_fastapply. If the change is a tiny exact one-block replacement, use native edit instead; otherwise add anchors and retry.${smallFileHint}`, { failureKind: "missing_markers", originalLineCount }));
                 }
                 const selectedMorph = clients.morph.withSelectedApiKey?.();
                 const morphClient = selectedMorph?.client || clients.morph;
@@ -87,12 +102,12 @@ export function buildMorphFastApplyTool(config, clients) {
                     generateUdiff: true,
                 });
                 if (!result.success || !result.mergedCode) {
-                    return errorResult(`Morph API failed: ${result.error || "unknown error"}. Next step: read the file, tighten code_edit to exact marker-wrapped anchor snippets, then retry morph_fastapply. If the change is a tiny exact one-block replacement, use native edit instead; use native write only for brand new files.`);
+                    return errorResult(await buildRepairMessage(`Morph API failed: ${result.error || "unknown error"}. Next step: read the file, tighten code_edit to exact marker-wrapped anchor snippets, then retry morph_fastapply. If the change is a tiny exact one-block replacement, use native edit instead; use native write only for brand new files.`, { failureKind: "morph_api_failed", originalLineCount, morphError: result.error || "unknown error" }));
                 }
                 if (normalizedCodeEdit.includes(EXISTING_CODE_MARKER) &&
                     !originalCode.includes(EXISTING_CODE_MARKER) &&
                     result.mergedCode.includes(EXISTING_CODE_MARKER)) {
-                    return errorResult("Morph API produced unsafe output containing placeholder markers. Next step: read the file, reduce code_edit to tighter anchor snippets, and retry; otherwise use native edit for tiny exact replacements.");
+                    return errorResult(await buildRepairMessage("Morph API produced unsafe output containing placeholder markers. Next step: read the file, reduce code_edit to tighter anchor snippets, and retry; otherwise use native edit for tiny exact replacements.", { failureKind: "unsafe_placeholder_output", originalLineCount }));
                 }
                 if (!dryRun) {
                     await writeFile(absolutePath, result.mergedCode, "utf8");

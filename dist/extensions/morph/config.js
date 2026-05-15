@@ -150,6 +150,16 @@ function buildDefaultJsonConfig() {
             storagePath: "~/.pi/agent/morph-stats.jsonl",
             retentionDays: DEFAULT_STATS_RETENTION_DAYS,
         },
+        fastModel: {
+            enabled: false,
+            model: "morph-dsv4flash",
+            timeoutMs: 8000,
+            errorClassifierEnabled: true,
+            errorClassifierConfidenceThreshold: 0.8,
+            smartContinuationEnabled: true,
+            smartContinuationMaxChars: 600,
+            repairSuggestionsEnabled: true,
+        },
         profileRegistryPath: getDefaultProfileRegistryPath(),
         compactContextThreshold: 0.85,
         compactPreserveRecent: 1,
@@ -211,6 +221,7 @@ export function getMorphConfig(cwd = process.cwd()) {
     const morphBaseUrl = trimTrailingSlash(configuredBaseUrl || DEFAULT_MORPH_BASE_URL);
     const routing = json.routing || {};
     const statsDashboard = json.statsDashboard || {};
+    const fastModel = json.fastModel || {};
     const singleApiKey = json.apiKey;
     const useMultipleApiKeys = typeof singleApiKey === "string" &&
         singleApiKey.trim().toLowerCase() === MULTI_API_KEY_SENTINEL;
@@ -253,6 +264,21 @@ export function getMorphConfig(cwd = process.cwd()) {
             autoOpen: parseBoolValue(statsDashboard.autoOpen, true),
             storagePath: resolveConfigRelativePath(fileConfig.path, statsDashboard.storagePath || "~/.pi/agent/morph-stats.jsonl", cwd),
             retentionDays: parseNumberValue(statsDashboard.retentionDays, DEFAULT_STATS_RETENTION_DAYS),
+        },
+        fastModel: {
+            enabled: parseBoolValue(fastModel.enabled, false),
+            model: typeof fastModel.model === "string" && fastModel.model.trim().length > 0
+                ? fastModel.model.trim()
+                : "morph-dsv4flash",
+            baseUrl: trimTrailingSlash(typeof fastModel.baseUrl === "string" && fastModel.baseUrl.trim().length > 0
+                ? fastModel.baseUrl.trim()
+                : "https://api.morphllm.com/v1"),
+            timeoutMs: parseNumberValue(fastModel.timeoutMs, 8000),
+            errorClassifierEnabled: parseBoolValue(fastModel.errorClassifierEnabled, true),
+            errorClassifierConfidenceThreshold: parseNumberValue(fastModel.errorClassifierConfidenceThreshold, 0.8),
+            smartContinuationEnabled: parseBoolValue(fastModel.smartContinuationEnabled, true),
+            smartContinuationMaxChars: parseNumberValue(fastModel.smartContinuationMaxChars, 600),
+            repairSuggestionsEnabled: parseBoolValue(fastModel.repairSuggestionsEnabled, true),
         },
         profileRegistryPath: resolveConfigRelativePath(fileConfig.path, json.profileRegistryPath || getDefaultProfileRegistryPath(), cwd),
         compactContextThreshold: parseNumberValue(json.compactContextThreshold, 0.85),

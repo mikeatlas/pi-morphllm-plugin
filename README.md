@@ -233,6 +233,16 @@ Example config:
     "storagePath": "~/.pi/agent/morph-stats.jsonl",
     "retentionDays": 30
   },
+  "fastModel": {
+    "enabled": false,
+    "model": "morph-dsv4flash",
+    "timeoutMs": 8000,
+    "errorClassifierEnabled": true,
+    "errorClassifierConfidenceThreshold": 0.8,
+    "smartContinuationEnabled": true,
+    "smartContinuationMaxChars": 600,
+    "repairSuggestionsEnabled": true
+  },
   "compactContextThreshold": 0.85,
   "compactPreserveRecent": 1,
   "compactRatio": 0.3,
@@ -322,6 +332,15 @@ Runtime config lives inside `morph.json`:
 | `browserTimeoutMs` | `300000` | Direct URL browser task completion timeout. |
 | `browserRecordingTimeoutMs` | `300000` | Direct URL recording processing timeout after task completion. |
 | `previewBrowserTimeoutMs` | `300000` | PR preview browser automation and recording timeout. |
+| `fastModel.enabled` | `false` | Enables OpenAI-compatible Morph Fast Model helpers for conservative error classification, smarter auto-compact continuation prompts, and tool repair suggestions. |
+| `fastModel.model` | `morph-dsv4flash` | Fast Model name used by the AI helper calls; can be changed in `morph.json`. |
+| `fastModel.baseUrl` | `https://api.morphllm.com/v1` | Optional OpenAI-compatible Fast Model endpoint override; omit it to use Morph's default. |
+| `fastModel.timeoutMs` | `8000` | Timeout for Fast Model helper calls. |
+| `fastModel.errorClassifierEnabled` | `true` | Lets Fast Model classify unfamiliar assistant errors as context overflow before triggering auto-compact. |
+| `fastModel.errorClassifierConfidenceThreshold` | `0.8` | Minimum confidence required before AI-classified context overflow triggers auto-compact. |
+| `fastModel.smartContinuationEnabled` | `true` | Lets Fast Model create a bounded follow-up prompt from compact summary and recent messages after auto-compact. |
+| `fastModel.smartContinuationMaxChars` | `600` | Maximum length of the generated continuation prompt. |
+| `fastModel.repairSuggestionsEnabled` | `true` | Adds Fast Model repair hints to selected tool failures such as `morph_fastapply` anchor errors. |
 | `statsDashboard.enabled` | `false` | Auto-runs the Morph stats dashboard server and registers `/morph_stats`. |
 | `statsDashboard.host` | `127.0.0.1` | Bind host or IP for the dashboard server. |
 | `statsDashboard.port` | `47631` | Dashboard server port. |

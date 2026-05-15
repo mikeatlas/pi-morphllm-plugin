@@ -115,6 +115,11 @@ test("prefers global ~/.pi/agent/morph.json over project files", async () => {
 		assert.equal(config.statsDashboard.port, 47631);
 		assert.equal(config.statsDashboard.autoOpen, true);
 		assert.equal(config.statsDashboard.retentionDays, 30);
+		assert.equal(config.fastModel.enabled, false);
+		assert.equal(config.fastModel.model, "morph-dsv4flash");
+		assert.equal(config.fastModel.errorClassifierEnabled, true);
+		assert.equal(config.fastModel.smartContinuationEnabled, true);
+		assert.equal(config.fastModel.repairSuggestionsEnabled, true);
 		assert.equal(typeof config.compactQuery, "string");
 		assert.equal(config.compactIncludeMarkers, true);
 		assert.equal(config.compactIncludeLineRanges, true);
@@ -409,6 +414,51 @@ test("statsDashboard config is parsed from JSON config", async () => {
 		assert.equal(config.statsDashboard.autoOpen, false);
 		assert.equal(config.statsDashboard.storagePath, path.join(tempDir, "stats.jsonl"));
 		assert.equal(config.statsDashboard.retentionDays, 15);
+	} finally {
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		process.chdir(previousCwd);
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempDir, { recursive: true, force: true });
+	}
+});
+
+test("fastModel config is parsed from JSON config", async () => {
+	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-config-"));
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	await writeFile(
+		path.join(tempDir, "morph.config.json"),
+		JSON.stringify({
+			fastModel: {
+				enabled: true,
+				model: "morph-qwen35-397b",
+				baseUrl: "https://api.example.test/v1/",
+				timeoutMs: 12000,
+				errorClassifierEnabled: false,
+				errorClassifierConfidenceThreshold: 0.9,
+				smartContinuationEnabled: false,
+				smartContinuationMaxChars: 320,
+				repairSuggestionsEnabled: false,
+			},
+		}),
+		"utf8",
+	);
+
+	const previousCwd = process.cwd();
+	process.chdir(tempDir);
+	const previousHome = process.env.HOME;
+	process.env.HOME = tempHome;
+	try {
+		const config = await loadConfig(tempDir);
+		assert.equal(config.fastModel.enabled, true);
+		assert.equal(config.fastModel.model, "morph-qwen35-397b");
+		assert.equal(config.fastModel.baseUrl, "https://api.example.test/v1");
+		assert.equal(config.fastModel.timeoutMs, 12000);
+		assert.equal(config.fastModel.errorClassifierEnabled, false);
+		assert.equal(config.fastModel.errorClassifierConfidenceThreshold, 0.9);
+		assert.equal(config.fastModel.smartContinuationEnabled, false);
+		assert.equal(config.fastModel.smartContinuationMaxChars, 320);
+		assert.equal(config.fastModel.repairSuggestionsEnabled, false);
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;
 		else process.env.HOME = previousHome;

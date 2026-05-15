@@ -27,8 +27,10 @@ import {
 } from "./config.js";
 import { createClients } from "./clients.js";
 import {
+	canForceCompactForAssistantError,
 	createAutoCompactState,
 	createMorphCompactHandler,
+	getAssistantErrorText,
 	getMessagesFromSessionBranch,
 	getSessionKey,
 	isExpectedMorphCompactionSkip,
@@ -39,6 +41,11 @@ import {
 	shouldTriggerProactiveCompact,
 	updateAutoCompactStateSnapshot,
 } from "./compact/runtime.js";
+import {
+	buildSmartContinuationPrompt,
+	classifyAssistantErrorWithFastModel,
+	shouldAcceptFastModelContextOverflow,
+} from "./ai.js";
 import { pathExists, readFile } from "./paths.js";
 import { errorResult, renderMorphCall, renderMorphResult, summarizeResultText, textResult } from "./result.js";
 import {
@@ -1152,7 +1159,7 @@ export async function registerMorphExtension(pi) {
 			autoCompactStates.get(sessionKey) || createAutoCompactState();
 		autoCompactStates.set(sessionKey, autoCompactState);
 
-		const shouldForceForError = event.message?.role === "assistant" && shouldForceCompactForAssistantError({
+		let shouldForceForError = event.message?.role === "assistant" && shouldForceCompactForAssistantError({
 			config,
 			clients,
 			message: event.message,
@@ -1160,6 +1167,27 @@ export async function registerMorphExtension(pi) {
 			forceMorphCompactRef,
 			strictMorphCompactRef,
 		});
+		if (!shouldForceForError && event.message?.role === "assistant" && canForceCompactForAssistantError({
+			config,
+			clients,
+			message: event.message,
+			state: autoCompactState,
+			forceMorphCompactRef,
+			strictMorphCompactRef,
+		})) {
+			const classification = await classifyAssistantErrorWithFastModel(
+				config,
+				clients,
+				getAssistantErrorText(event.message),
+			);
+			shouldForceForError = shouldAcceptFastModelContextOverflow(config, classification);
+			if (classification) {
+				autoCompactState.lastDecision = shouldForceForError
+					? "scheduled: ai-classified context-overflow"
+					: `blocked: ai-classified ${classification.category}`;
+				autoCompactState.lastError = classification.reason || "";
+			}
+		}
 		if (shouldForceForError) {
 			autoCompactState.lastDecision = "scheduled: context-overflow";
 			autoCompactState.lastTriggerReason = "context-overflow";
@@ -1184,6 +1212,10 @@ export async function registerMorphExtension(pi) {
 		scheduleProactiveCompact(pi, autoCompactState, ctx, setMorphFooterStatus, {
 			reason: shouldForceForError ? "context-overflow" : "threshold",
 			notify: safeNotify,
+			buildContinuationPrompt: (result) => buildSmartContinuationPrompt(config, clients, {
+				summary: result?.summary || "",
+				recentMessages: getMessagesFromSessionBranch(ctx),
+			}),
 		});
 		setMorphFooterStatus(ctx);
 	});

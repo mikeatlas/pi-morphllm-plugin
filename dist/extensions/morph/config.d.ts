@@ -49,6 +49,17 @@ export declare function getMorphConfig(cwd?: string): {
         storagePath: any;
         retentionDays: any;
     };
+    fastModel: {
+        enabled: boolean;
+        model: any;
+        baseUrl: any;
+        timeoutMs: any;
+        errorClassifierEnabled: boolean;
+        errorClassifierConfidenceThreshold: any;
+        smartContinuationEnabled: boolean;
+        smartContinuationMaxChars: any;
+        repairSuggestionsEnabled: boolean;
+    };
     profileRegistryPath: any;
     compactContextThreshold: any;
     compactPreserveRecent: any;

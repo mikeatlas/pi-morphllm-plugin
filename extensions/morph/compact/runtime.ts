@@ -174,11 +174,19 @@ export async function runAutoCompactInternal(
 	let settled = false;
 	await new Promise<void>((resolve) => {
 		const maybePromise = ctx.compact({
-			onComplete: () => {
+			onComplete: async (result) => {
 				settled = true;
 				finishAutoCompactAttempt(state, "complete");
 				updateFooterStatus(ctx);
-				queueAutoCompactContinue(pi, ctx, "continue the previous task");
+				let prompt = "continue the previous task";
+				if (typeof options.buildContinuationPrompt === "function") {
+					try {
+						prompt = await options.buildContinuationPrompt(result) || prompt;
+					} catch {
+						prompt = "continue the previous task";
+					}
+				}
+				queueAutoCompactContinue(pi, ctx, prompt);
 				resolve(undefined);
 			},
 			onError: () => {
@@ -243,7 +251,7 @@ export function isContextLengthExceededError(message) {
 	);
 }
 
-export function shouldForceCompactForAssistantError({
+export function canForceCompactForAssistantError({
 	config,
 	clients,
 	message,
@@ -259,6 +267,27 @@ export function shouldForceCompactForAssistantError({
 	if (now - state.lastAttemptAt < 5000) return false;
 	if (now - state.lastCompletionAt < 5000) return false;
 	if (now - state.lastSkipAt < 5000) return false;
+	return true;
+}
+
+export function shouldForceCompactForAssistantError({
+	config,
+	clients,
+	message,
+	state,
+	forceMorphCompactRef,
+	strictMorphCompactRef,
+	now = Date.now(),
+}) {
+	if (!canForceCompactForAssistantError({
+		config,
+		clients,
+		message,
+		state,
+		forceMorphCompactRef,
+		strictMorphCompactRef,
+		now,
+	})) return false;
 	return isContextLengthExceededError(getAssistantErrorText(message));
 }
 

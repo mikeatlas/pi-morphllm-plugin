@@ -43,6 +43,15 @@ export declare function runAutoCompactInternal(pi: any, ctx: any, state: any, up
 export declare function scheduleProactiveCompact(pi: any, state: any, ctx: any, updateFooterStatus?: any, options?: any): boolean;
 export declare function getAssistantErrorText(message: any): any;
 export declare function isContextLengthExceededError(message: any): boolean;
+export declare function canForceCompactForAssistantError({ config, clients, message, state, forceMorphCompactRef, strictMorphCompactRef, now, }: {
+    config: any;
+    clients: any;
+    message: any;
+    state: any;
+    forceMorphCompactRef: any;
+    strictMorphCompactRef: any;
+    now?: number;
+}): boolean;
 export declare function shouldForceCompactForAssistantError({ config, clients, message, state, forceMorphCompactRef, strictMorphCompactRef, now, }: {
     config: any;
     clients: any;

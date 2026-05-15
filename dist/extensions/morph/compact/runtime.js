@@ -143,11 +143,20 @@ export async function runAutoCompactInternal(pi, ctx, state, updateFooterStatus 
     let settled = false;
     await new Promise((resolve) => {
         const maybePromise = ctx.compact({
-            onComplete: () => {
+            onComplete: async (result) => {
                 settled = true;
                 finishAutoCompactAttempt(state, "complete");
                 updateFooterStatus(ctx);
-                queueAutoCompactContinue(pi, ctx, "continue the previous task");
+                let prompt = "continue the previous task";
+                if (typeof options.buildContinuationPrompt === "function") {
+                    try {
+                        prompt = await options.buildContinuationPrompt(result) || prompt;
+                    }
+                    catch {
+                        prompt = "continue the previous task";
+                    }
+                }
+                queueAutoCompactContinue(pi, ctx, prompt);
                 resolve(undefined);
             },
             onError: () => {
@@ -205,7 +214,7 @@ export function isContextLengthExceededError(message) {
     const text = typeof message === "string" ? message : String(message || "");
     return /context_length_exceeded|maximum context length|requested token count exceeds|input exceeds the context window|input messages or the completion to fit within the limit/i.test(text);
 }
-export function shouldForceCompactForAssistantError({ config, clients, message, state, forceMorphCompactRef, strictMorphCompactRef, now = Date.now(), }) {
+export function canForceCompactForAssistantError({ config, clients, message, state, forceMorphCompactRef, strictMorphCompactRef, now = Date.now(), }) {
     if (!config.autoCompactEnabled || !config.apiKey || !clients.compact)
         return false;
     if (message?.role !== "assistant" || message?.stopReason !== "error")
@@ -219,6 +228,19 @@ export function shouldForceCompactForAssistantError({ config, clients, message, 
     if (now - state.lastCompletionAt < 5000)
         return false;
     if (now - state.lastSkipAt < 5000)
+        return false;
+    return true;
+}
+export function shouldForceCompactForAssistantError({ config, clients, message, state, forceMorphCompactRef, strictMorphCompactRef, now = Date.now(), }) {
+    if (!canForceCompactForAssistantError({
+        config,
+        clients,
+        message,
+        state,
+        forceMorphCompactRef,
+        strictMorphCompactRef,
+        now,
+    }))
         return false;
     return isContextLengthExceededError(getAssistantErrorText(message));
 }

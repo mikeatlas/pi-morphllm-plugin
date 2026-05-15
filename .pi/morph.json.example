@@ -31,6 +31,16 @@
     "storagePath": "~/.pi/agent/morph-stats.jsonl",
     "retentionDays": 30
   },
+  "fastModel": {
+    "enabled": false,
+    "model": "morph-dsv4flash",
+    "timeoutMs": 8000,
+    "errorClassifierEnabled": true,
+    "errorClassifierConfidenceThreshold": 0.8,
+    "smartContinuationEnabled": true,
+    "smartContinuationMaxChars": 600,
+    "repairSuggestionsEnabled": true
+  },
   "compactContextThreshold": 0.85,
   "compactPreserveRecent": 1,
   "compactRatio": 0.3,

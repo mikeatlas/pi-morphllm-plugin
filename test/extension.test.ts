@@ -322,6 +322,94 @@ test("morph_fastapply missing marker error gives actionable next steps", { skip:
 	}
 });
 
+test("morph_fastapply appends Fast Model repair suggestions when enabled", { skip: !!extensionModuleLoadError }, async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	const previousFetch = globalThis.fetch;
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	await mkdir(path.join(tempHome, ".pi", "agent"), { recursive: true });
+	await writeFile(
+		path.join(tempHome, ".pi", "agent", "morph.json"),
+		`${JSON.stringify({
+			apiKey: "test-key",
+			fastModel: {
+				enabled: true,
+				model: "morph-qwen35-397b",
+				repairSuggestionsEnabled: true,
+			},
+		}, null, 2)}\n`,
+		"utf8",
+	);
+	await writeFile(
+		path.join(tempCwd, "example.ts"),
+		Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n"),
+		"utf8",
+	);
+	const fetchBodies = [];
+	globalThis.fetch = (async (_url, options) => {
+		const body = JSON.parse(String(options?.body || "{}"));
+		fetchBodies.push(body);
+		return {
+			ok: true,
+			async json() {
+				return {
+					choices: [
+						{
+							message: {
+								content: JSON.stringify({
+									retryable: true,
+									suggestedTool: "morph_fastapply",
+									nextAction: "tighten_anchors",
+									message: "Read example.ts and retry with exact marker-wrapped anchors around the intended edit.",
+									risk: "low",
+									confidence: 0.91,
+								}),
+							},
+						},
+					],
+				};
+			},
+		};
+	}) as any;
+
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+
+		const tool = pi.tools.find((item) => item.name === "morph_fastapply");
+		assert.ok(tool);
+		const result = await tool.execute(
+			"tool-call-id",
+			{
+				target_filepath: "example.ts",
+				instructions: "I am making a small change.",
+				code_edit: "const x = 1;",
+			},
+			null,
+			null,
+			{ cwd: tempCwd, sessionManager: { getSessionName: () => "" } },
+		);
+
+		assert.equal(result.isError, true);
+		assert.equal(fetchBodies.length, 1);
+		assert.equal(fetchBodies[0].model, "morph-qwen35-397b");
+		assert.equal(fetchBodies[0].response_format.json_schema.name, "tool_repair_suggestion");
+		assert.match(result.content[0].text, /AI repair suggestion/);
+		assert.match(result.content[0].text, /retry with exact marker-wrapped anchors/);
+	} finally {
+		globalThis.fetch = previousFetch;
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
 test("morph_fastapply readonly error gives actionable fallback", { skip: !!extensionModuleLoadError }, async () => {
 	const extension = await loadExtension();
 	const pi = createFakePi();
@@ -1689,6 +1777,119 @@ test("message_end force-triggers auto compact and continuation for context windo
 			},
 		]);
 	} finally {
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
+test("message_end uses Fast Model classifier and smart continuation for unknown overflow wording", { skip: !!extensionModuleLoadError }, async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	const previousFetch = globalThis.fetch;
+	process.chdir(tempCwd);
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({
+			apiKey: "test-key",
+			compactContextThreshold: 0.99,
+			compactPreserveRecent: 0,
+			fastModel: { enabled: true },
+		}, null, 2)}\n`,
+		"utf8",
+	);
+	process.env.HOME = tempHome;
+	const fetchCalls = [];
+	globalThis.fetch = (async (_url, options) => {
+		const body = JSON.parse(String(options?.body || "{}"));
+		fetchCalls.push(body);
+		const payload = body.response_format?.json_schema?.name === "assistant_error_classification"
+			? {
+				category: "context_overflow",
+				isContextOverflow: true,
+				confidence: 0.96,
+				reason: "provider says the request is beyond available context",
+			}
+			: {
+				prompt: "Continue the previous task. Resume by validating the compacted overflow recovery path.",
+				confidence: 0.9,
+			};
+		return {
+			ok: true,
+			async json() {
+				return { choices: [{ message: { content: JSON.stringify(payload) } }] };
+			},
+		};
+	}) as any;
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		const sentMessages = [];
+		pi.sendUserMessage = (content, options) => {
+			sentMessages.push({ content, options });
+		};
+		await extension(pi);
+
+		const sessionStart = pi.handlers.get("session_start");
+		const messageEnd = pi.handlers.get("message_end");
+		assert.ok(sessionStart);
+		assert.ok(messageEnd);
+
+		let compactCalls = 0;
+		const ctx = {
+			hasUI: false,
+			cwd: tempCwd,
+			hasPendingMessages: () => false,
+			sessionManager: {
+				getSessionFile: () => path.join(tempCwd, ".pi-session.json"),
+				getLeafId: () => "leaf-1",
+				getBranch: () => [
+					{
+						type: "message",
+						message: {
+							role: "user",
+							content: [{ type: "text", text: "audit smart compact" }],
+						},
+					},
+				],
+			},
+			compact(options) {
+				compactCalls += 1;
+				options?.onComplete?.({ summary: "Need to validate overflow recovery." });
+			},
+			ui: { notify() {}, setStatus() {} },
+		};
+
+		await sessionStart({}, ctx);
+		await messageEnd(
+			{
+				message: {
+					role: "assistant",
+					stopReason: "error",
+					errorMessage: "[ProviderError] Prompt is too large for this deployment.",
+					content: [],
+				},
+			},
+			ctx,
+		);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		assert.equal(compactCalls, 1);
+		assert.equal(fetchCalls.length, 2);
+		assert.equal(fetchCalls[0].response_format.json_schema.name, "assistant_error_classification");
+		assert.equal(fetchCalls[1].response_format.json_schema.name, "smart_continuation_prompt");
+		assert.deepEqual(sentMessages, [
+			{
+				content: "Continue the previous task. Resume by validating the compacted overflow recovery path.",
+				options: { deliverAs: "followUp", triggerTurn: true },
+			},
+		]);
+	} finally {
+		globalThis.fetch = previousFetch;
 		process.chdir(previousCwd);
 		if (previousHome === undefined) delete process.env.HOME;
 		else process.env.HOME = previousHome;
