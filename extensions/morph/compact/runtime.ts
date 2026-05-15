@@ -174,6 +174,7 @@ export async function runAutoCompactInternal(
 	let settled = false;
 	await new Promise<void>((resolve) => {
 		const maybePromise = ctx.compact({
+			label: "Morph compacting context...",
 			onComplete: async (result) => {
 				settled = true;
 				finishAutoCompactAttempt(state, "complete");
@@ -576,6 +577,7 @@ export function createMorphCompactHandler(forceMorphCompactRef, strictMorphCompa
 		let settled = false;
 		try {
 			const maybePromise = ctx.compact({
+				label: "Morph compacting context...",
 				onComplete: (result) => {
 					settled = true;
 					forceMorphCompactRef.value = false;
