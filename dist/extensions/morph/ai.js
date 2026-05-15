@@ -33,9 +33,16 @@ function resolveFastModelConfig(config) {
 function trimTrailingSlash(url) {
     return url.replace(/\/+$/, "");
 }
+function isUsableApiKey(value) {
+    return typeof value === "string" && value.trim() && value.trim().toLowerCase() !== "multiple";
+}
 function getSelectedApiKey(config, clients) {
     const selected = clients?.selectApiKey?.();
-    return selected || config.apiKey || null;
+    if (isUsableApiKey(selected))
+        return selected.trim();
+    if (isUsableApiKey(config.apiKey))
+        return config.apiKey.trim();
+    return null;
 }
 async function requestFastModelJSON(config, clients, payload, schema) {
     const fastModel = resolveFastModelConfig(config);

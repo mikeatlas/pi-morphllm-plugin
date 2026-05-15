@@ -209,6 +209,10 @@ export function saveMorphConfig(configPatch, cwd = process.cwd()) {
             ...(current.statsDashboard || {}),
             ...(configPatch.statsDashboard || {}),
         },
+        fastModel: {
+            ...(current.fastModel || {}),
+            ...(configPatch.fastModel || {}),
+        },
     };
     mkdirSync(path.dirname(targetPath), { recursive: true });
     writeFileSync(targetPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");

@@ -11,6 +11,10 @@ async function loadConfig(cwd = process.cwd()) {
 	return mod.getMorphConfig(cwd);
 }
 
+async function loadConfigModule() {
+	return import(`../extensions/morph/config.js?${Date.now()}-${Math.random()}`);
+}
+
 test("defaults to public Morph API URL", async () => {
 	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-config-"));
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
@@ -459,6 +463,45 @@ test("fastModel config is parsed from JSON config", async () => {
 		assert.equal(config.fastModel.smartContinuationEnabled, false);
 		assert.equal(config.fastModel.smartContinuationMaxChars, 320);
 		assert.equal(config.fastModel.repairSuggestionsEnabled, false);
+	} finally {
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		process.chdir(previousCwd);
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempDir, { recursive: true, force: true });
+	}
+});
+
+test("saveMorphConfig deep-merges fastModel patches", async () => {
+	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-config-"));
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	await mkdir(path.join(tempDir, ".pi"), { recursive: true });
+	await writeFile(
+		path.join(tempDir, ".pi", "morph.json"),
+		JSON.stringify({
+			apiKey: "test-key",
+			fastModel: {
+				enabled: false,
+				model: "morph-dsv4flash",
+				smartContinuationEnabled: false,
+			},
+		}),
+		"utf8",
+	);
+
+	const previousCwd = process.cwd();
+	process.chdir(tempDir);
+	const previousHome = process.env.HOME;
+	process.env.HOME = tempHome;
+	try {
+		const { saveMorphConfig } = await loadConfigModule();
+		saveMorphConfig({ fastModel: { enabled: true } }, tempDir);
+		const raw = JSON.parse(await readFile(path.join(tempDir, ".pi", "morph.json"), "utf8"));
+		assert.deepEqual(raw.fastModel, {
+			enabled: true,
+			model: "morph-dsv4flash",
+			smartContinuationEnabled: false,
+		});
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;
 		else process.env.HOME = previousHome;

@@ -410,6 +410,31 @@ test("morph_fastapply appends Fast Model repair suggestions when enabled", { ski
 	}
 });
 
+test("Fast Model helpers ignore unresolved multiple API-key sentinel", { skip: !!extensionModuleLoadError }, async () => {
+	const previousFetch = globalThis.fetch;
+	let fetchCalls = 0;
+	globalThis.fetch = (async () => {
+		fetchCalls += 1;
+		throw new Error("fetch should not be called without a resolved API key");
+	}) as any;
+
+	try {
+		const { suggestToolRepairWithFastModel } = await import(
+			`../extensions/morph/ai.js?test=${Date.now()}-${Math.random()}`
+		);
+		const suggestion = await suggestToolRepairWithFastModel(
+			{ apiKey: "multiple", fastModel: { enabled: true, repairSuggestionsEnabled: true } },
+			{ selectApiKey: () => null },
+			{ toolName: "morph_fastapply", error: "Missing markers", context: {} },
+		);
+
+		assert.equal(suggestion, null);
+		assert.equal(fetchCalls, 0);
+	} finally {
+		globalThis.fetch = previousFetch;
+	}
+});
+
 test("morph_fastapply readonly error gives actionable fallback", { skip: !!extensionModuleLoadError }, async () => {
 	const extension = await loadExtension();
 	const pi = createFakePi();
