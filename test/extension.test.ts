@@ -975,6 +975,7 @@ test("morph_compact command triggers ctx.compact", { skip: !!extensionModuleLoad
 		hasUI: false,
 		async compact(options) {
 			called += 1;
+			assert.equal(options?.label, "Morph compacting context...");
 			assert.equal(typeof options?.onComplete, "function");
 			assert.equal(typeof options?.onError, "function");
 		},
@@ -1037,6 +1038,7 @@ test("morph_compact keeps strict/manual Morph behavior wired through ctx.compact
 		ui: { notify() {} },
 	});
 
+	assert.equal(receivedOptions?.label, "Morph compacting context...");
 	assert.equal(typeof receivedOptions?.onComplete, "function");
 	assert.equal(typeof receivedOptions?.onError, "function");
 });
@@ -2147,6 +2149,7 @@ test("proactive auto compact recovers if ctx.compact resolves without callbacks"
 		assert.ok(messageEnd);
 
 		let compactCalls = 0;
+		let compactOptions = null;
 		const branchEntries = [
 			{
 				type: "message",
@@ -2172,8 +2175,9 @@ test("proactive auto compact recovers if ctx.compact resolves without callbacks"
 				getLeafId: () => "leaf-1",
 				getBranch: () => branchEntries,
 			},
-			compact() {
+			compact(options) {
 				compactCalls += 1;
+				compactOptions = options;
 			},
 			ui: { notify() {}, setStatus() {} },
 		};
@@ -2182,6 +2186,7 @@ test("proactive auto compact recovers if ctx.compact resolves without callbacks"
 		await messageEnd({ message: { role: "assistant" } }, ctx);
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		assert.equal(compactCalls, 1);
+		assert.equal(compactOptions?.label, "Morph compacting context...");
 		assert.deepEqual(sentMessages, []);
 
 		const originalNow = Date.now;
