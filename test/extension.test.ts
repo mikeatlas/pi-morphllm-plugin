@@ -89,6 +89,10 @@ function testPort() {
 	return 48000 + Math.floor(Math.random() * 1000);
 }
 
+test("MORPH_COMPACT_LABEL matches the TUI wording contract", { skip: !!extensionModuleLoadError }, () => {
+	assert.equal(MORPH_COMPACT_LABEL, "Morph compacting context...");
+});
+
 async function reserveTestPort() {
 	const server = createNetServer();
 	await new Promise<void>((resolve, reject) => {
