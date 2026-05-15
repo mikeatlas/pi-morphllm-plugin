@@ -1,5 +1,6 @@
 import { buildEmergencyCompactOptions, compactMessagesWithBudget, ESTIMATED_CHARS_PER_TOKEN, estimateCompactInputChars, getCompactTokenBudget, trimMessagesForCompaction, } from "./budget.js";
 import { compactThresholdToChars, estimateCharsFromMessages } from "../utils.js";
+export const MORPH_COMPACT_LABEL = "Morph compacting context...";
 export function serializeMessageContent(content) {
     if (Array.isArray(content)) {
         return content
@@ -143,7 +144,7 @@ export async function runAutoCompactInternal(pi, ctx, state, updateFooterStatus 
     let settled = false;
     await new Promise((resolve) => {
         const maybePromise = ctx.compact({
-            label: "Morph compacting context...",
+            label: MORPH_COMPACT_LABEL,
             onComplete: async (result) => {
                 settled = true;
                 finishAutoCompactAttempt(state, "complete");
@@ -481,7 +482,7 @@ export function createMorphCompactHandler(forceMorphCompactRef, strictMorphCompa
         let settled = false;
         try {
             const maybePromise = ctx.compact({
-                label: "Morph compacting context...",
+                label: MORPH_COMPACT_LABEL,
                 onComplete: (result) => {
                     settled = true;
                     forceMorphCompactRef.value = false;

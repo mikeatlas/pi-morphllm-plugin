@@ -1,3 +1,4 @@
+export declare const MORPH_COMPACT_LABEL = "Morph compacting context...";
 export declare function serializeMessageContent(content: any): any;
 export declare function getMessagesFromBranchEntries(branchEntries: any): any;
 export declare function getMessagesFromSessionBranch(ctx: any): any;

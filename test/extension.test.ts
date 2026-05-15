@@ -7,6 +7,7 @@ import {
 } from "../extensions/morph/stats.js";
 let compactMessagesWithBudget;
 let trimMessagesForCompaction;
+let MORPH_COMPACT_LABEL;
 let extensionModuleLoadError = null;
 
 try {
@@ -14,10 +15,12 @@ try {
 		compactMessagesWithBudget,
 		trimMessagesForCompaction,
 	} = await import("../extensions/morph/index.js"));
+	({ MORPH_COMPACT_LABEL } = await import("../extensions/morph/compact/runtime.js"));
 } catch (error) {
 	extensionModuleLoadError = error;
 	compactMessagesWithBudget = null;
 	trimMessagesForCompaction = null;
+	MORPH_COMPACT_LABEL = null;
 }
 import path from "node:path";
 import os from "node:os";
@@ -975,7 +978,7 @@ test("morph_compact command triggers ctx.compact", { skip: !!extensionModuleLoad
 		hasUI: false,
 		async compact(options) {
 			called += 1;
-			assert.equal(options?.label, "Morph compacting context...");
+			assert.equal(options?.label, MORPH_COMPACT_LABEL);
 			assert.equal(typeof options?.onComplete, "function");
 			assert.equal(typeof options?.onError, "function");
 		},
@@ -1038,7 +1041,7 @@ test("morph_compact keeps strict/manual Morph behavior wired through ctx.compact
 		ui: { notify() {} },
 	});
 
-	assert.equal(receivedOptions?.label, "Morph compacting context...");
+	assert.equal(receivedOptions?.label, MORPH_COMPACT_LABEL);
 	assert.equal(typeof receivedOptions?.onComplete, "function");
 	assert.equal(typeof receivedOptions?.onError, "function");
 });
@@ -2186,7 +2189,7 @@ test("proactive auto compact recovers if ctx.compact resolves without callbacks"
 		await messageEnd({ message: { role: "assistant" } }, ctx);
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		assert.equal(compactCalls, 1);
-		assert.equal(compactOptions?.label, "Morph compacting context...");
+		assert.equal(compactOptions?.label, MORPH_COMPACT_LABEL);
 		assert.deepEqual(sentMessages, []);
 
 		const originalNow = Date.now;
