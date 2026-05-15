@@ -54,6 +54,7 @@ test("packed package can import package entrypoint", async () => {
 
 test("package manifest includes publish-facing metadata", async () => {
 	const pkg = await readJson(new URL("../../package.json", import.meta.url));
+	assert.equal(pkg.peerDependencies["@earendil-works/pi-coding-agent"], ">=0.75.0");
 	assert.equal(pkg.author, "rickicode");
 	assert.equal(pkg.homepage, "https://github.com/rickicode/pi-morphllm-plugin");
 	assert.equal(pkg.bugs.url, "https://github.com/rickicode/pi-morphllm-plugin/issues");
@@ -124,4 +125,6 @@ test("README documents package-first Pi usage", async () => {
 	assert.match(readme, /## Stats Dashboard/);
 	assert.match(readme, /## Tools/);
 	assert.match(readme, /## Hooks And Compaction/);
+	assert.match(readme, /@earendil-works\/pi-coding-agent >=0\.75\.0/);
+	assert.match(readme, /older Pi cores still run compaction/i);
 });

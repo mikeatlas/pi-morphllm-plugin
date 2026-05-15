@@ -716,6 +716,8 @@ Autonomous multi-session browser testing engine for `morph_browser_test_url`.
 
 ## Hooks And Compaction
 
+Morph compaction labels require `@earendil-works/pi-coding-agent >=0.75.0`; older Pi cores still run compaction, but they ignore the optional label and show Pi's default compaction text.
+
 This package uses Pi extension hooks rather than command aliases alone.
 
 - `session_start` and `session_shutdown` manage Morph runtime status in the UI.
