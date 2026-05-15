@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "allowJs": false,
+    "checkJs": false,
+    "declaration": false,
+    "noEmitOnError": false,
+    "noImplicitAny": false,
+    "outDir": "dist-test",
+    "strict": false
+  },
+  "include": ["test/**/*.ts", "scripts/**/*.ts"],
+  "exclude": ["dist", "dist-test", "node_modules"]
+}

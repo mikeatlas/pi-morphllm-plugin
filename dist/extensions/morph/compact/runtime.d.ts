@@ -1,0 +1,98 @@
+export declare function serializeMessageContent(content: any): any;
+export declare function getMessagesFromBranchEntries(branchEntries: any): any;
+export declare function getMessagesFromSessionBranch(ctx: any): any;
+export declare function readAutoCompactSnapshot({ config, clients, ctx, modelContextTokens, branchEntries, }: {
+    config: any;
+    clients: any;
+    ctx: any;
+    modelContextTokens: any;
+    branchEntries: any;
+}): {
+    source: string;
+    entryCount: number;
+    messageCount: any;
+    messages: any;
+    charCount: any;
+    charThreshold: number;
+    skipReason: string;
+};
+export declare function updateAutoCompactStateSnapshot(state: any, snapshot: any, decision: any, triggerReason?: string): void;
+export declare function getSessionKey(ctx: any): any;
+export declare function createAutoCompactState(): {
+    inFlight: boolean;
+    compactionInProgress: boolean;
+    scheduled: boolean;
+    lastAttemptAt: number;
+    lastCompletionAt: number;
+    lastSkipAt: number;
+    lastMeasuredChars: number;
+    lastThresholdChars: number;
+    lastSnapshotSource: string;
+    lastEntryCount: number;
+    lastMessageCount: number;
+    lastSkipReason: string;
+    lastDecision: string;
+    lastTriggerReason: string;
+    lastError: string;
+    lastCompactStats: any;
+    armed: boolean;
+};
+export declare function finishAutoCompactAttempt(state: any, outcome?: string, detail?: string): void;
+export declare function queueAutoCompactContinue(pi: any, ctx: any, prompt?: string): boolean;
+export declare function runAutoCompactInternal(pi: any, ctx: any, state: any, updateFooterStatus?: any, options?: any, notify?: any): Promise<void>;
+export declare function scheduleProactiveCompact(pi: any, state: any, ctx: any, updateFooterStatus?: any, options?: any): boolean;
+export declare function getAssistantErrorText(message: any): any;
+export declare function isContextLengthExceededError(message: any): boolean;
+export declare function shouldForceCompactForAssistantError({ config, clients, message, state, forceMorphCompactRef, strictMorphCompactRef, now, }: {
+    config: any;
+    clients: any;
+    message: any;
+    state: any;
+    forceMorphCompactRef: any;
+    strictMorphCompactRef: any;
+    now?: number;
+}): boolean;
+export declare function shouldRearmAutoCompact(state: any, charCount: any, threshold: any): boolean;
+export declare function shouldTriggerProactiveCompact({ config, clients, ctx, modelContextTokens, state, forceMorphCompactRef, strictMorphCompactRef, now, }: {
+    config: any;
+    clients: any;
+    ctx: any;
+    modelContextTokens: any;
+    state: any;
+    forceMorphCompactRef: any;
+    strictMorphCompactRef: any;
+    now?: number;
+}): boolean;
+export declare function getCompactionMode(config: any, charCount: any, charThreshold: any): "emergency" | "normal";
+export declare function buildMorphCompactionSkipReason(config: any, clients: any, messages: any, modelContextTokens: any, options?: any): string;
+export declare function runMorphCompaction(event: any, ctx: any, config: any, clients: any, modelContextTokens: any, options?: any): Promise<{
+    compaction: {
+        summary: any;
+        firstKeptEntryId: any;
+        tokensBefore: any;
+    };
+    stats: {
+        messageCount: number;
+        charThreshold: number;
+        totalChars: any;
+        inputChars: any;
+        keptChars: number;
+        outputChars: number;
+        estimatedPostCompactChars: number;
+        savedChars: number;
+        apiKey: any;
+        chunkCount: any;
+        chunked: any;
+        attempts: any;
+        tokenBudget: number;
+        mode: string;
+        targetChars: number;
+        compressionRatio: any;
+        passes: number;
+        passStats: any[];
+        aboveTarget: boolean;
+        limitReason: string;
+    };
+}>;
+export declare function isExpectedMorphCompactionSkip(message: any): boolean;
+export declare function createMorphCompactHandler(forceMorphCompactRef: any, strictMorphCompactRef: any, safeNotify: any): (_args: any, ctx: any) => Promise<void>;

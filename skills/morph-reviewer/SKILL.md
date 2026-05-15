@@ -26,8 +26,8 @@ This plugin adds six practical Morph capabilities to Pi:
 
 Use this baseline when reviewing whether the chosen tool matched the task:
 
-- Existing file, large/scattered edit -> `morph_fastapply`
-- Existing file, tiny exact replacement -> native `edit`
+- Existing file, non-trivial edit -> `morph_fastapply`
+- Existing file, tiny exact one-block replacement -> native `edit`
 - Brand new file -> native `write`
 - Local codebase question -> `warpgrep_codebase_search`
 - Public GitHub source question -> `warpgrep_github_search`
@@ -93,7 +93,7 @@ After any Morph tool execution:
 - ❌ Anchor context was too generic (e.g., only `// ... existing code ...`)
 - ❌ Multiple unrelated changes bundled into one FastApply call
 - ❌ FastApply used for a brand new file (should use `write`)
-- ❌ FastApply used for a tiny single-line change (should use `edit`)
+- ❌ FastApply used for a tiny exact one-block change (native `edit` would be simpler)
 
 **Green Flags:**
 

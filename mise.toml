@@ -1,0 +1,32 @@
+[tasks.dev]
+description = "Fast local validation for small edits"
+depends = ["build-tests"]
+run = "node --test dist-test/test/**/*.test.js"
+
+[tasks.affected]
+description = "Changed-file validation with deterministic safe fallback"
+depends = ["build-tests"]
+run = "node dist-test/scripts/affected.js"
+
+[tasks.typecheck]
+description = "TypeScript typecheck for migrated Morph modules"
+run = "npm exec -- tsc --noEmit"
+
+[tasks.build]
+description = "Compile TypeScript Morph extension to dist"
+run = "rm -rf dist dist-test && npm exec -- tsc --project tsconfig.json"
+
+[tasks.build-tests]
+description = "Compile TypeScript tests and scripts to dist"
+depends = ["build"]
+run = "npm exec -- tsc --project tsconfig.test.json"
+
+[tasks.release]
+description = "Full deterministic release-readiness validation"
+depends = ["affected", "typecheck", "build-tests"]
+run = "node --check dist/extensions/morph/index.js && node --test dist-test/test/**/*.test.js"
+
+[tasks.parity]
+description = "Verify local release gate matches GitHub Agentic Workflow"
+depends = ["build-tests"]
+run = "node dist-test/scripts/verify-parity.js"

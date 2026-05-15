@@ -1,0 +1,163 @@
+import { writeFile } from "node:fs/promises";
+import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { EXISTING_CODE_MARKER } from "../config.js";
+import { isReadonlyAgent, readFile, resolvePath } from "../paths.js";
+import { errorResult, renderMorphCall, renderMorphResult, textResult } from "../result.js";
+import { appendRuntimeNotes, buildToolRuntimeNotes, normalizeCodeEditInput } from "../utils.js";
+
+function buildClientUnavailableError(clients, fallbackHint) {
+	if (clients.loadError) {
+		return `Morph SDK unavailable: ${clients.loadError}${fallbackHint ? ` Fallback: ${fallbackHint}` : ""}`;
+	}
+	return `MORPH_API_KEY not configured.${fallbackHint ? ` Fallback: ${fallbackHint}` : ""}`;
+}
+
+export function buildMorphFastApplyTool(config, clients) {
+	const description = appendRuntimeNotes(
+		`Edit existing files using partial code snippets with "${EXISTING_CODE_MARKER}" markers. Morph merges your changes into the full file and supports dry-run previews.`,
+		buildToolRuntimeNotes("morph_fastapply", config),
+	);
+
+	return {
+		name: "morph_fastapply",
+		label: "Morph FastApply",
+		description,
+		promptSnippet:
+			"Fast apply for non-trivial existing-file edits using lazy existing-code markers.",
+		promptGuidelines: [
+			"Read the target file before choosing between native edit and morph_fastapply.",
+			"Use morph_fastapply for non-trivial existing-file edits: files over about 80 lines, block-shape changes, multi-location edits, refactors, or brittle exact replacements.",
+			"Use morph_fastapply with // ... existing code ... markers around unchanged regions.",
+			"Use dry_run when you want a preview of the merge and diff before writing the file.",
+			"If morph_fastapply lacks anchor context, tighten the anchors once; then fall back to native edit only for tiny exact replacements or write for new files.",
+		],
+		parameters: Type.Object({
+			target_filepath: Type.String({
+				description: "Path of the existing file to modify",
+			}),
+			instructions: Type.String({
+				description:
+					"Brief first-person description of what is changing. Used to disambiguate uncertainty in the edit.",
+			}),
+			code_edit: Type.String({
+				description:
+					'Code changes wrapped with "// ... existing code ..." markers for unchanged sections',
+			}),
+			dry_run: Type.Optional(
+				Type.Boolean({
+					description: "Preview the Morph merge without writing the file.",
+				}),
+			),
+		}),
+		renderCall(args, theme) {
+			return renderMorphCall("morph_fastapply", args, theme);
+		},
+		renderResult(result, options, theme) {
+			return renderMorphResult(result, options, theme);
+		},
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			if (isReadonlyAgent(ctx, config)) {
+				return errorResult(
+					"morph_fastapply is blocked in readonly agents. Fallback: read the target file and use native edit for tiny exact replacements, or use native write for new files.",
+				);
+			}
+
+			if (!config.apiKey || !clients.morph) {
+				return errorResult(
+					buildClientUnavailableError(
+						clients,
+						"use native edit only for tiny exact replacements or write for new files.",
+					),
+				);
+			}
+
+			const normalizedCodeEdit = normalizeCodeEditInput(params.code_edit);
+			const absolutePath = resolvePath(ctx, params.target_filepath);
+			const dryRun = Boolean(params.dry_run);
+
+			return withFileMutationQueue(absolutePath, async () => {
+				let originalCode = "";
+				let exists = true;
+
+				try {
+					originalCode = await readFile(absolutePath);
+				} catch {
+					exists = false;
+				}
+
+				if (!exists) {
+					return errorResult(
+						`File not found: ${params.target_filepath}. Use native write for new files.`,
+					);
+				}
+
+				const originalLineCount = originalCode.length === 0 ? 0 : originalCode.split("\n").length;
+				if (
+					originalLineCount > 10 &&
+					!normalizedCodeEdit.includes(EXISTING_CODE_MARKER)
+				) {
+					const smallFileHint =
+						originalLineCount < 100
+							? ` This file is ${originalLineCount} lines; add precise anchors for morph_fastapply unless the change is a tiny exact one-block replacement.`
+							: "";
+					return errorResult(
+						`Missing ${EXISTING_CODE_MARKER} markers for existing ${originalLineCount}-line file: ${params.target_filepath}. Next step: read the file, copy 1-3 exact anchor snippets around the intended edits, wrap unchanged regions with ${EXISTING_CODE_MARKER}, then retry morph_fastapply. If the change is a tiny exact one-block replacement, use native edit instead; otherwise add anchors and retry.${smallFileHint}`,
+					);
+				}
+
+				const selectedMorph = clients.morph.withSelectedApiKey?.();
+				const morphClient = selectedMorph?.client || clients.morph;
+				const result = await morphClient.fastApply.applyEdit(
+					{
+						originalCode,
+						codeEdit: normalizedCodeEdit,
+						instruction: params.instructions,
+						filepath: params.target_filepath,
+					},
+					{
+						morphApiUrl: config.baseUrl,
+						generateUdiff: true,
+					},
+				);
+
+				if (!result.success || !result.mergedCode) {
+					return errorResult(
+						`Morph API failed: ${result.error || "unknown error"}. Next step: read the file, tighten code_edit to exact marker-wrapped anchor snippets, then retry morph_fastapply. If the change is a tiny exact one-block replacement, use native edit instead; use native write only for brand new files.`,
+					);
+				}
+
+				if (
+					normalizedCodeEdit.includes(EXISTING_CODE_MARKER) &&
+					!originalCode.includes(EXISTING_CODE_MARKER) &&
+					result.mergedCode.includes(EXISTING_CODE_MARKER)
+				) {
+					return errorResult(
+						"Morph API produced unsafe output containing placeholder markers. Next step: read the file, reduce code_edit to tighter anchor snippets, and retry; otherwise use native edit for tiny exact replacements.",
+					);
+				}
+
+				if (!dryRun) {
+					await writeFile(absolutePath, result.mergedCode, "utf8");
+				}
+				return textResult(
+					`${dryRun ? "Previewed" : "Applied"} edit to ${params.target_filepath}\n\n+${result.changes.linesAdded} -${result.changes.linesRemoved} ~${result.changes.linesModified} lines${result.udiff ? `\n\n${result.udiff}` : ""}`,
+					{
+						path: params.target_filepath,
+						instruction: params.instructions,
+						dryRun,
+						linesAdded: result.changes.linesAdded,
+						linesRemoved: result.changes.linesRemoved,
+						linesModified: result.changes.linesModified,
+						udiff: result.udiff,
+						originalCode,
+						mergedCode: result.mergedCode,
+						provider: "morph",
+						baseUrl: config.baseUrl,
+						apiKey: selectedMorph?.apiKey || null,
+					},
+				);
+			});
+		},
+	};
+}

@@ -68,8 +68,8 @@ This plugin adds six practical Morph capabilities to Pi:
 
 ### Choose the right tool
 
-- Existing file, large/scattered edit -> `morph_fastapply`
-- Existing file, tiny exact replacement -> native `edit`
+- Existing file, non-trivial edit -> `morph_fastapply`
+- Existing file, tiny exact one-block replacement -> native `edit`
 - Brand new file -> native `write`
 - Local codebase question -> `warpgrep_codebase_search`
 - Public GitHub source question -> `warpgrep_github_search`
@@ -82,14 +82,14 @@ This plugin adds six practical Morph capabilities to Pi:
 Use `morph_fastapply` when all of the following are true:
 
 - the file already exists
-- the edit is large, scattered, multi-location, or whitespace-sensitive
+- the edit is non-trivial: file over about 80 lines, block-shape change, multi-location edit, refactor, or brittle exact replacement
 - you have already read the file
 - you can provide exact marker-wrapped anchor snippets
 
 Do not use `morph_fastapply` when:
 
 - the file is brand new
-- the change is a tiny exact replacement that native `edit` handles cleanly
+- the change is a tiny exact one-block replacement that native `edit` handles cleanly
 - you have not read the file yet
 - you only have feature intent and not actual `code_edit` anchor snippets
 
@@ -98,7 +98,7 @@ When using `morph_fastapply`:
 - read the target file first
 - provide `code_edit` with `// ... existing code ...` markers
 - use `dry_run: true` first for risky merges or large files
-- fall back to native `edit` or `write` if anchor quality is weak or Morph fails
+- tighten anchors once if anchor quality is weak, then fall back to native `edit` only for tiny exact replacements or `write` for new files
 
 ### Codebase search guidance
 
@@ -135,7 +135,7 @@ Use `morph_preview_test_pr` when the task is specifically about a GitHub pull re
 
 If Morph is unavailable or a Morph call is not a good fit, use native Pi tools instead.
 
-- `morph_fastapply` -> fall back to native `edit` or `write`
+- `morph_fastapply` -> tighten anchors once, then fall back to native `edit` only for tiny exact replacements or native `write` for new files
 - `warpgrep_codebase_search` -> fall back to `bash` with `rg`, then read matching files
 - `warpgrep_github_search` -> fall back to GitHub search/file tools or web search
 - browser tools -> fall back to manual browser tools when Morph credentials or preview integration are missing
@@ -166,22 +166,23 @@ pi -e .
 
 This loads the package manifest from `package.json`, so Pi discovers the Morph extension, bundled prompt resource, and skills.
 
-### Extension-only development shortcut
+### Compiled extension development shortcut
 
 ```bash
-pi -e ./extensions/morph/index.js
+npm run build
+pi -e ./dist/extensions/morph/index.js
 ```
 
-Use the extension entrypoint directly only when you intentionally want to test the extension file by itself. That path does not load the package prompt resource from `prompts/morph-tools.md` or bundled skills.
+Use the compiled extension entrypoint directly only when you intentionally want to test the extension file by itself. That path does not load the package prompt resource from `prompts/morph-tools.md` or bundled skills.
 
 ## Editing Policy
 
 Pi Morph uses guidance, not runtime blocking.
 
 - Read the target file before choosing between native `edit` and `morph_fastapply`.
-- Small exact replacements should use native `edit`.
+- Tiny exact one-block replacements should use native `edit`; non-trivial existing-file edits should use `morph_fastapply` after reading the file.
 - Brand new files should use native `write`.
-- Large files, multi-location edits, and whitespace-sensitive merges should use `morph_fastapply` after preparing marker-wrapped anchor snippets.
+- Files over about 80 lines, multi-location edits, block-shape changes, refactors, and brittle exact replacements should use `morph_fastapply` after preparing marker-wrapped anchor snippets.
 - If the model chooses a workable native tool anyway, the extension allows it and continues instead of blocking.
 
 ## Config
@@ -218,11 +219,6 @@ Example config:
   "browserUrlEnabled": true,
   "autoCompactEnabled": true,
   "previewPrEnabled": true,
-  "soundEnabled": false,
-  "soundOnAgentEnd": true,
-  "soundOnQuestion": true,
-  "soundName": "complete1",
-  "soundCommand": "auto",
   "routing": {
     "editMode": "force",
     "codebaseSearchMode": "force",
@@ -308,13 +304,6 @@ Runtime config lives inside `morph.json`:
 | `routing.codebaseSearchMode` | `force` | Prompt-level local WarpGrep guidance mode: `prefer`, `strong`, or `force`. |
 | `routing.githubSearchMode` | `force` | Prompt-level public GitHub WarpGrep guidance mode: `prefer`, `strong`, or `force`. |
 | `routing.fallbackToNativeTools` | `true` | Makes Morph tool guidance explicitly fall back to native Pi tools on failure. |
-| `soundEnabled` | `false` | Plays a bundled completion sound when the Pi agent finishes a prompt. |
-| `soundOnAgentEnd` | `true` | Plays sound on `agent_end`. |
-| `soundOnQuestion` | `true` | Also plays sound when the assistant ends by asking a question. |
-| `soundName` | `complete1` | Backward-compatible bundled sound name used when `successSoundName` is unset. |
-| `successSoundName` | `complete1` | Bundled sound for successful agent completion; available success sounds: `complete1`, `complete2`, `complete3`, `complete4`. |
-| `errorSoundName` | `error1` | Bundled sound for errored agent completion; available error sounds: `error1`, `error2`. |
-| `soundCommand` | `auto` | Platform-specific audio command. `auto` uses bundled MP3s; custom commands are supported. |
 | `compactContextThreshold` | `0.85` | Fraction of the model context window that triggers proactive Morph compaction. |
 | `compactPreserveRecent` | `1` | Number of recent messages to keep out of Morph compaction input. |
 | `compactRatio` | `0.3` | Normal Morph compression ratio, clamped to the API minimum `0.05`. |
@@ -340,16 +329,6 @@ Runtime config lives inside `morph.json`:
 | `statsDashboard.storagePath` | `~/.pi/agent/morph-stats.jsonl` | JSONL event log path for Morph stats. |
 | `statsDashboard.retentionDays` | `30` | Retention window for stats events, with automatic deletion of older entries. |
 
-`soundCommand: "auto"` uses these players:
-
-| Platform | Auto behavior |
-| --- | --- |
-| macOS | Uses `afplay` for the bundled MP3, falling back to `ffplay` if available. |
-| Linux | Tries `mpg123`, `ffplay`, `mpv`, `paplay`, then `aplay`. |
-| Windows | Uses `powershell.exe` with `.NET MediaPlayer`, so no extra player install is required. |
-
-Custom `soundCommand` values run through `sh -c` on Linux/macOS and `cmd.exe /d /s /c` on Windows.
-
 Invalid routing mode strings automatically fall back to safe defaults:
 
 - `routing.editMode` -> `force`
@@ -365,27 +344,26 @@ Invalid routing mode strings automatically fall back to safe defaults:
 - `/morph_selftest` runs end-to-end checks for the API probe, FastApply, local WarpGrep, GitHub WarpGrep, compact, and reports Preview PR readiness or missing setup.
 - `/morph_autotest` starts interactive URL-first autotest intake by default, or accepts a JSON context payload and returns an executable subflow-based autotest plan plus markdown report.
 - `/morph_stats` appears only when `statsDashboard.enabled` is `true`, and prints the dashboard URL, bind host, port, storage path, quick usage summary, and SSH port-forward hint for localhost binds.
-- `/morph-compact` is explicit and Morph-only: the manual command requires Morph compaction and reports a clear warning when compaction cannot run.
+- `/morph_compact` is explicit and Morph-only: the manual command requires Morph compaction and reports a clear warning when compaction cannot run.
 
-### Profile commands
+### Profile command
 
-Local registry commands:
+Use one consolidated `/morph_profile <action> [json]` command instead of many profile-specific slash commands.
 
-- `/morph_profiles_list` shows local sticky-profile registry entries.
-- `/morph_profile_register` registers or updates local profile metadata so `profileAlias` and sticky-key selection can be used safely.
-- `/morph_profile_remove` removes only local sticky metadata without touching the remote Morph profile.
+Actions:
 
-Remote Morph profile commands:
-
-- `/morph_profiles_list_remote` shows remote Morph repos and profiles using a deterministic API key selection policy and prints the real active API key fingerprint.
-- `/morph_profiles_sync` syncs remote profiles for a repo into the local sticky registry using deterministic API key selection and prints the real active API key fingerprint.
-- `/morph_profile_create` creates a remote Morph profile and auto-binds it into the local sticky registry.
-- `/morph_profile_update` opens a remote Morph profile update flow, but does not treat local sticky metadata as confirmed until you register or sync after the remote update is actually finished.
-- `/morph_profile_delete` deletes a remote Morph profile and removes the matching local sticky metadata.
+- `/morph_profile list` shows local sticky-profile registry entries.
+- `/morph_profile list-remote` shows remote Morph repos and profiles using a deterministic API key selection policy and prints the real active API key fingerprint.
+- `/morph_profile register {...}` registers or updates local profile metadata so `profileAlias` and sticky-key selection can be used safely.
+- `/morph_profile remove {...}` removes only local sticky metadata without touching the remote Morph profile.
+- `/morph_profile sync {...}` syncs remote profiles for a repo into the local sticky registry using deterministic API key selection and prints the real active API key fingerprint.
+- `/morph_profile create {...}` creates a remote Morph profile and auto-binds it into the local sticky registry.
+- `/morph_profile update {...}` opens a remote Morph profile update flow, but does not treat local sticky metadata as confirmed until you register or sync after the remote update is actually finished.
+- `/morph_profile delete {...}` deletes a remote Morph profile and removes the matching local sticky metadata.
 
 Interactive-friendly behavior:
 
-- If you run `/morph_profile_create`, `/morph_profile_update`, `/morph_profile_delete`, `/morph_profiles_sync`, `/morph_profile_register`, or `/morph_profile_remove` without JSON args, the command now starts a short intake flow first.
+- If you run `/morph_profile create`, `/morph_profile update`, `/morph_profile delete`, `/morph_profile sync`, `/morph_profile register`, or `/morph_profile remove` without JSON args, the command starts a short intake flow first.
 - The intake asks only for the missing fields, then guides you toward the exact command payload instead of forcing you to remember the JSON shape up front.
 
 ### Automatic compaction behavior
@@ -408,7 +386,7 @@ Example `/morph_status` fields:
 - `Morph FastApply enabled: true`
 - `Preview PR enabled: true`
 - `Auto compaction policy: Morph first, Pi fallback`
-- `Manual /morph-compact policy: Morph required`
+- `Manual /morph_compact policy: Morph required`
 - `Routing edit mode: force`
 - `Routing codebase search mode: force`
 - `Routing GitHub search mode: force`
@@ -416,7 +394,7 @@ Example `/morph_status` fields:
 - `Morph-first local search guidance active: true`
 - `Morph-first GitHub search guidance active: true`
 - `Fallback to native tools: true`
-- `Manual /morph-compact` will report a warning if there are no older messages available to compact.
+- `Manual /morph_compact` will report a warning if there are no older messages available to compact.
 
 `/morph_status` is the main summary view. Use `/morph_settings` when you want to change config interactively instead of editing JSON by hand. Reload the extension or session after credential or key-file changes so Morph clients are rebuilt with the new config. The footer also shows `MorphLLM` plus the loaded API key count, including the active strategy when multiple keys are configured.
 
@@ -446,7 +424,7 @@ Then run `/morph_stats`. With the default `statsDashboard.autoOpen: true`, the p
 
 ## Tools
 
-- `morph_fastapply` handles large or scattered edits in existing files using `// ... existing code ...` markers and supports `dry_run` previews.
+- `morph_fastapply` handles non-trivial edits in existing files using `// ... existing code ...` markers and supports `dry_run` previews.
 - Read the file first and provide `code_edit` as marker-wrapped anchor snippets, not feature-level intent alone.
 - `warpgrep_codebase_search` answers exploratory questions about the current workspace.
 - `warpgrep_github_search` searches public GitHub repositories without cloning them locally.
@@ -454,8 +432,8 @@ Then run `/morph_stats`. With the default `statsDashboard.autoOpen: true`, the p
 - `morph_preview_test_pr` fetches PR context through the Morph GitHub SDK, finds a successful preview deployment, runs a browser test, and updates a GitHub check run by default.
 - Set `postComment: true` when you also want a PR comment with a recording preview.
 - Tool preference strength and fallback behavior are controlled by `routing` in `morph.json`.
-- In `force` mode, the extension applies the strongest Morph-first guidance in prompts and tool descriptions for suitable cases after the file has been read and anchor snippets are available, but native tools remain available.
-- In `strong` mode, the extension strongly prefers Morph tools for suitable cases after the file has been read and anchor snippets are available.
+- In `force` mode, the extension applies the strongest Morph-first guidance for non-trivial existing-file edits after the file has been read and anchor snippets are available; native `edit` remains available for tiny exact replacements and native `write` remains available for new files.
+- In `strong` mode, the extension strongly prefers Morph tools for non-trivial existing-file edits after the file has been read and anchor snippets are available.
 - In `prefer` mode, the extension gives a softer recommendation without changing tool availability.
 
 Example `morph_fastapply` diff preview:
@@ -521,31 +499,31 @@ Minimal remote-managed profile workflow:
 1. Inspect remote repos and profiles if needed:
 
 ```text
-/morph_profiles_list_remote
+/morph_profile list-remote
 ```
 
 2. Create a remote Morph profile and auto-bind it locally:
 
 ```text
-/morph_profile_create '{"name":"Staging","repoId":"repo_xxx","alias":"staging-dashboard-admin","hostPattern":"staging.example.com","preferredModel":"morph-computer-use-v1"}'
+/morph_profile create '{"name":"Staging","repoId":"repo_xxx","alias":"staging-dashboard-admin","hostPattern":"staging.example.com","preferredModel":"morph-computer-use-v1"}'
 ```
 
 3. If you already have a remote `profileId`, register only the local sticky metadata:
 
 ```text
-/morph_profile_register '{"profileId":"prof_xxx","alias":"staging-dashboard-admin","hostPattern":"staging.example.com","createdWithApiKeyFingerprint":"a1b2c3d4e5f67890","preferredModel":"morph-computer-use-v1"}'
+/morph_profile register '{"profileId":"prof_xxx","alias":"staging-dashboard-admin","hostPattern":"staging.example.com","createdWithApiKeyFingerprint":"a1b2c3d4e5f67890","preferredModel":"morph-computer-use-v1"}'
 ```
 
 4. Verify the local registry:
 
 ```text
-/morph_profiles_list
+/morph_profile list
 ```
 
 5. Optionally sync all remote profiles for a repo back into the local registry:
 
 ```text
-/morph_profiles_sync '{"repoId":"repo_xxx","repoFullName":"owner/repo"}'
+/morph_profile sync '{"repoId":"repo_xxx","repoFullName":"owner/repo"}'
 ```
 
 6. Reuse the profile via `profileAlias` or `profileId` in `morph_browser_test_url`.
@@ -553,37 +531,37 @@ Minimal remote-managed profile workflow:
 7. Update or delete the remote profile later while preserving sticky-key affinity:
 
 ```text
-/morph_profile_update '{"profileAlias":"staging-dashboard-admin","notes":"refresh login setup"}'
-/morph_profile_delete '{"profileAlias":"staging-dashboard-admin"}'
+/morph_profile update '{"profileAlias":"staging-dashboard-admin","notes":"refresh login setup"}'
+/morph_profile delete '{"profileAlias":"staging-dashboard-admin"}'
 ```
 
-After `/morph_profile_update`, treat the returned setup/edit URL as the source of truth. Once the remote edit is actually finished, run `/morph_profile_register` or `/morph_profiles_sync` if you also want the local sticky metadata to reflect the final remote state.
+After `/morph_profile update`, treat the returned setup/edit URL as the source of truth. Once the remote edit is actually finished, run `/morph_profile register` or `/morph_profile sync` if you also want the local sticky metadata to reflect the final remote state.
 
 8. If you only want to detach local sticky metadata and keep the remote Morph profile intact:
 
 ```text
-/morph_profile_remove '{"profileAlias":"staging-dashboard-admin"}'
+/morph_profile remove '{"profileAlias":"staging-dashboard-admin"}'
 ```
 
 Quick rule of thumb:
 
-- use `/morph_profile_create` when AI should create the remote Morph profile for you
-- use `/morph_profile_register` when the remote `profileId` already exists and you only need local sticky binding
-- use `/morph_profiles_sync` when you want to pull remote profile state back into the local registry
-- use `/morph_profile_remove` when you want to remove only the local binding
-- use `/morph_profile_delete` when you want to remove both the remote profile and its local sticky metadata
+- use `/morph_profile create` when AI should create the remote Morph profile for you
+- use `/morph_profile register` when the remote `profileId` already exists and you only need local sticky binding
+- use `/morph_profile sync` when you want to pull remote profile state back into the local registry
+- use `/morph_profile remove` when you want to remove only the local binding
+- use `/morph_profile delete` when you want to remove both the remote profile and its local sticky metadata
 
 Remote command behavior notes:
 
-- `/morph_profiles_list_remote`, `/morph_profile_create`, and `/morph_profiles_sync` now use deterministic API key selection by taking the first active configured key instead of random or round-robin selection.
+- `/morph_profile list-remote`, `/morph_profile create`, and `/morph_profile sync` now use deterministic API key selection by taking the first active configured key instead of random or round-robin selection.
 - Remote command output now includes the real `apiKeyFingerprint` that was used, which makes sticky-key debugging much easier on large multi-key pools.
 - Remote listing and sync commands now surface clearer per-call errors instead of only generic failures.
-- `/morph_profile_update` intentionally does not rewrite local registry metadata up front; after the remote edit is actually finished, use `/morph_profile_register` or `/morph_profiles_sync` to persist the confirmed local view.
+- `/morph_profile update` intentionally does not rewrite local registry metadata up front; after the remote edit is actually finished, use `/morph_profile register` or `/morph_profile sync` to persist the confirmed local view.
 
 Test-mode note:
 
-- Full test mode means the Pi harness dependencies are resolvable, so `test/extension.test.mjs` can exercise command/extension behavior normally.
-- Degraded test mode means those harness dependencies are unavailable in the current environment. In that case, `test/extension.test.mjs` now auto-skips harness-dependent cases instead of hard-failing at import time, while helper/config/profile tests still run normally.
+- Full test mode means the Pi harness dependencies are resolvable, so `test/extension.test.ts` can exercise command/extension behavior normally through its compiled `dist-test/test/extension.test.js` output.
+- Degraded test mode means those harness dependencies are unavailable in the current environment. In that case, `test/extension.test.ts` now auto-skips harness-dependent cases instead of hard-failing at import time, while helper/config/profile tests still run normally.
 
 Example `morph_preview_test_pr` call:
 
@@ -730,7 +708,7 @@ This package uses Pi extension hooks rather than command aliases alone.
 - Proactive auto compaction is scheduled internally from `message_end`; it no longer relies on injecting an internal slash command into the conversation.
 - When `autoCompactEnabled` is off, `session_before_compact` skips Morph and leaves automatic compaction to Pi.
 - When `statsDashboard.enabled` is on, tool results and Morph compaction activity are also appended to the JSONL stats log.
-- `/morph-compact` uses the same hook-based path and always requires Morph compaction instead of silently falling back to Pi.
+- `/morph_compact` uses the same hook-based path and always requires Morph compaction instead of silently falling back to Pi.
 
 ## Development
 
@@ -745,7 +723,7 @@ pi -e .
 Useful development modes:
 
 - `pi -e .` loads the full package manifest, extension, bundled prompt resource, and skills.
-- `pi -e ./extensions/morph/index.js` loads only the extension entrypoint.
+- `npm run build && pi -e ./dist/extensions/morph/index.js` loads only the compiled extension entrypoint.
 - `npm test` runs the package tests.
 
 ## Notes

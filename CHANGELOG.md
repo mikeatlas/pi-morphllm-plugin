@@ -8,16 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added a TypeScript build pipeline with compiled runtime output under `dist`, separate compiled validation output under `dist-test`, and release validation wired through Mise.
+- Added modular TypeScript runtime files for clients, config, profiles, stats, results, paths, autotest, compact runtime, runtime prompts/status, and each Morph tool builder.
+- Added package-entry coverage to verify the compiled Pi extension entrypoint imports from the npm package manifest.
 - Added `morph_browser_test_url` for direct URL browser automation with auth payload support, sticky profile reuse, recording controls, and configurable browser execution timeouts.
 - Added `morph_preview_test_pr` for PR-native preview validation with GitHub context, replacing the older Glance-oriented tool naming.
-- Added Morph profile registry and remote profile management flows, including `/morph_profiles_list`, `/morph_profile_register`, `/morph_profile_remove`, `/morph_profiles_list_remote`, `/morph_profiles_sync`, `/morph_profile_create`, `/morph_profile_update`, and `/morph_profile_delete`.
+- Added Morph profile registry and consolidated remote/local profile management under `/morph_profile <action>`, including `list`, `list-remote`, `register`, `remove`, `sync`, `create`, `update`, and `delete`.
 - Added `/morph_autotest` plus bundled `morph-autotest` and `morph-preview-pr` skills for URL-first test intake, subflow planning, and preview-focused browser validation workflows.
 - Added richer agent-facing routing guidance in the bundled prompt, README, and runtime notes so Pi can choose between FastApply, WarpGrep, browser tools, preview testing, and native fallbacks more predictably.
 
 ### Changed
+- Migrated extension source, tests, and validation scripts from legacy JavaScript/MJS to TypeScript while preserving the Node/Pi runtime as compiled JavaScript.
+- Changed the package and Pi extension entrypoint to `./dist/extensions/morph/index.js` so package installs load the compiled TypeScript runtime.
+- Updated direct Pi package references from the old `@mariozechner/*` scope to the new `@earendil-works/*` scope.
+- Split the former monolithic Morph runtime into focused modules, reducing `runtime-full.ts` to Pi registration glue while tool builders and compaction logic live in dedicated files.
 - Renamed PR preview references from `glance` to `preview` across commands, prompts, skills, package metadata, and documentation.
 - Expanded JSON config support to cover browser execution timeouts, preview browser timeouts, profile registry paths, compact marker toggles, and safer enum parsing defaults.
-- Tightened Morph FastApply guidance across prompts, runtime notes, and error messages so small files and 1-2 exact-location changes are pushed more aggressively toward native `edit` instead of `morph_fastapply`.
+- Rebalanced Morph FastApply guidance across prompts, runtime notes, skills, and error messages so non-trivial existing-file edits prefer `morph_fastapply`, while native `edit` is reserved for tiny exact one-block replacements.
 - Trigger automatic Morph compaction immediately when an assistant turn fails with a model context overflow error such as `context_length_exceeded`, instead of waiting for the normal proactive compaction threshold.
 - Show a dedicated UI warning when auto compaction starts because the active model exceeded its context window.
 - Improved proactive auto compaction resiliency with better scheduling guards, callback recovery handling, and clearer skip behavior when automatic compaction is disabled or no serializable history is available.
@@ -26,10 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated stats dashboard and runtime status surfaces to expose more detailed proactive auto-compaction state and related dashboard metadata.
 
 ### Removed
+- Removed legacy extension source JavaScript files from `extensions/morph`; source runtime now lives in TypeScript and generated JavaScript is confined to build output.
+- Removed the bundled sound notification system, including sound config fields, `agent_end` sound playback, the sound module, bundled MP3 assets, and README sound documentation.
+- Removed compiled tests and scripts from the npm package surface by compiling validation artifacts to `dist-test` instead of publishable `dist`.
 - Removed the old `morph-glance-pr` skill and legacy Glance terminology from the tracked package surface.
 - Removed the outdated `plans/glance-v2-pr-native.md` planning artifact in favor of the preview-oriented workflow naming.
 
 ### Tests
+- Converted test and validation script sources to TypeScript and updated local/release commands to execute compiled `dist-test` outputs.
+- Added package dry-run assertions that compiled runtime files are included while legacy source/runtime files and validation artifacts are excluded.
 - Added regression coverage for overflow-triggered auto compaction and non-overflow assistant error handling.
 - Added or expanded coverage for browser tool registration, profile commands, autotest intake and execution, config parsing, package metadata, routing hints, and updated compact/runtime note behavior.
 
@@ -61,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.6] - 2026-05-03
 
 ### Changed
-- Manual `/morph-compact` now reports a clear warning when there are no older messages available to compact instead of surfacing a raw extension stack trace.
+- Manual `/morph_compact` now reports a clear warning when there are no older messages available to compact instead of surfacing a raw extension stack trace.
 - Added test coverage for graceful manual compaction error handling.
 - Bumped the package and internal plugin version to `0.1.6`.
 
@@ -78,7 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Switched the plugin to file-only configuration and removed runtime environment variable support so Morph settings always come from JSON config files.
 - Added a live Morph API probe to `/morph_status`, including clearer failure categories for authentication, timeout, and network/base URL errors.
-- Simplified manual compaction semantics so `/morph-compact` is always strict and Morph-only, while automatic compaction remains Morph-first with Pi fallback.
+- Simplified manual compaction semantics so `/morph_compact` is always strict and Morph-only, while automatic compaction remains Morph-first with Pi fallback.
 - Removed the `routing.forceMorphCompactCommand` setting from runtime config, interactive settings, tests, and documentation.
 - Updated package metadata so the published author is `rickicode`.
 - Bumped the package and internal plugin version to `0.1.4`.
@@ -90,9 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kept runtime fallback to the default Morph endpoint when no `baseUrl` override is provided.
 - Renamed the default multi-key file from `~/.pi/agent/morph.txt` to `~/.pi/agent/morph.env` in runtime defaults, examples, and documentation.
 - Renamed compaction config from `compactEnabled` to `autoCompactEnabled` and renamed related environment variables from `MORPH_COMPACT*` to `MORPH_AUTO_COMPACT*` across runtime code, docs, examples, and tests.
-- Made `autoCompactEnabled` control automatic Morph compaction only, so disabling it stops auto Morph compaction without disabling the manual `/morph-compact` command.
+- Made `autoCompactEnabled` control automatic Morph compaction only, so disabling it stops auto Morph compaction without disabling the manual `/morph_compact` command.
 - Kept automatic compaction Morph-first with Pi fallback when `autoCompactEnabled` is on.
-- Kept `/morph-compact` strict and Morph-only, so the command still fails loudly instead of falling back to Pi compaction when Morph cannot be used.
+- Kept `/morph_compact` strict and Morph-only, so the command still fails loudly instead of falling back to Pi compaction when Morph cannot be used.
 
 ## [0.1.2] - 2026-05-03
 

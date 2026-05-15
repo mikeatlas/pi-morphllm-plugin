@@ -24,8 +24,8 @@ This plugin adds six practical Morph capabilities to Pi:
 
 ## Quick Tool Selection
 
-- Existing file, large/scattered edit -> `morph_fastapply`
-- Existing file, tiny exact replacement -> native `edit`
+- Existing file, non-trivial edit -> `morph_fastapply`
+- Existing file, tiny exact one-block replacement -> native `edit`
 - Brand new file -> native `write`
 - Local codebase question -> `warpgrep_codebase_search`
 - Public GitHub source question -> `warpgrep_github_search`
@@ -48,18 +48,17 @@ This plugin adds six practical Morph capabilities to Pi:
 ### FastApply Decision Tree
 
 1. **Always read the target file first** before choosing between `edit` and `morph_fastapply`
-2. **Use native `edit` for:**
-   - Small, exact replacements (< 20 lines changed)
-   - Single-location edits with stable surrounding context
-   - Simple string replacements
+2. **Use native `edit` only for:**
+   - Tiny exact one-block replacements
+   - Simple string replacements where exact matching is clearly stable
 3. **Use native `write` for:**
    - Brand new files
    - Complete file rewrites
-4. **Use `morph_fastapply` for:**
-   - Large files (> 200 lines)
-   - Multi-location edits (3+ separate changes in one file)
-   - Whitespace-sensitive languages
-   - Refactoring that touches many functions/classes
+4. **Use `morph_fastapply` by default for non-trivial existing-file edits:**
+   - Files over about 80 lines
+   - Block-shape changes
+   - Multi-location edits
+   - Refactoring that touches related functions/classes
    - When exact line matching would be brittle
 
 ### Dry Run Strategy
@@ -177,7 +176,7 @@ function calculateTotal(items) {
 1. warpgrep_github_search "owner/repo implementation of feature X"
 2. Analyze results
 3. Adapt pattern to local codebase
-4. Use morph_fastapply or native edit based on change size
+4. Use morph_fastapply unless the change is a tiny exact one-block replacement
 ```
 
 ### Pattern 4: Multi-File Coordination
@@ -462,7 +461,7 @@ When Morph tools fail:
    ↓ (if fails)
 2. Adjust anchors and retry
    ↓ (if still fails)
-3. Fall back to native edit
+3. Fall back to native edit only for tiny exact one-block replacements
    ↓ (if fails)
 4. Read file again and reassess
    ↓ (if still fails)
@@ -487,7 +486,7 @@ When Morph tools fail:
 - Read target files before editing
 - Prepare marker-wrapped snippets with good anchors
 - Use dry run for scattered or large changes
-- Fall back to native `edit` when FastApply lacks context
+- Tighten anchors once when FastApply lacks context before falling back
 - Use WarpGrep for exploratory questions
 - Adjust anchor context when FastApply fails
 - Verify changes after applying
@@ -498,8 +497,8 @@ When Morph tools fail:
 
 When `morph_fastapply` fails:
 1. Check if anchors are too generic or ambiguous
-2. Try native `edit` with exact text matching
-3. If still failing, read the file again and use more specific context
+2. Read the file again and tighten anchor context once
+3. Fall back to native `edit` only if the change is a tiny exact one-block replacement
 4. For very large files, consider breaking into multiple smaller edits
 
 When `warpgrep_codebase_search` fails:
