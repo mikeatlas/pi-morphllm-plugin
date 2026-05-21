@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DEFAULT_API_KEY_STATE_PATH, DEFAULT_INVALID_API_KEY_COOLDOWN_MS, DEFAULT_INVALID_API_KEY_FILE, DEFAULT_RATE_LIMIT_COOLDOWN_MS } from "./api-keys.js";
 import { getDefaultProfileRegistryPath } from "./profiles.js";
 
 const DEFAULT_MORPH_BASE_URL = "https://api.morphllm.com";
@@ -279,6 +280,24 @@ export function getMorphConfig(cwd = process.cwd()) {
 		apiKey: uniqueApiKeys[0] || null,
 		apiKeys: uniqueApiKeys,
 		apiKeyFile: resolvedApiKeyFile,
+		invalidApiKeyFile: resolveConfigRelativePath(
+			fileConfig.path,
+			json.invalidApiKeyFile || DEFAULT_INVALID_API_KEY_FILE,
+			cwd,
+		),
+		apiKeyStatePath: resolveConfigRelativePath(
+			fileConfig.path,
+			json.apiKeyStatePath || DEFAULT_API_KEY_STATE_PATH,
+			cwd,
+		),
+		invalidApiKeyCooldownMs: parseNumberValue(
+			json.invalidApiKeyCooldownMs,
+			DEFAULT_INVALID_API_KEY_COOLDOWN_MS,
+		),
+		rateLimitCooldownMs: parseNumberValue(
+			json.rateLimitCooldownMs,
+			DEFAULT_RATE_LIMIT_COOLDOWN_MS,
+		),
 		apiKeyStrategy: parseEnumValue(
 			json.apiKeyStrategy,
 			["random", "round-robin"],

@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import { resolveProfileExecution } from "../profiles.js";
+import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
 import { errorResult, renderMorphCall, renderMorphResult, textResult } from "../result.js";
 import { appendRuntimeNotes, buildToolRuntimeNotes } from "../utils.js";
 import { buildRecordingSummaryLines, buildUrlExternalId, isLocalOrPrivateTarget, summarizeMorphTask, waitForMorphTaskCompletion, } from "./browser-shared.js";
@@ -75,8 +76,6 @@ export function buildMorphBrowserUrlTool(config, clients) {
                     profileAlias: params.profileAlias || null,
                 });
             }
-            const selectedMorph = clients.morph.withSelectedApiKey?.(profileResolution.selectedApiKey || null);
-            const morphClient = selectedMorph?.client || clients.morph;
             const recordVideo = params.recordVideo !== false;
             const pollInterval = params.pollIntervalMs || 2000;
             const externalId = buildUrlExternalId(params.url);
@@ -84,33 +83,53 @@ export function buildMorphBrowserUrlTool(config, clients) {
             let taskResult;
             let recording = null;
             let webp = null;
+            let activeApiKey = null;
             try {
-                taskHandle = await morphClient.browser.createTask({
-                    url: params.url,
-                    task: params.task,
-                    profileId: profileResolution.profile?.profileId || params.profileId,
-                    auth: params.auth,
-                    model: params.model || profileResolution.profile?.preferredModel || undefined,
-                    recordVideo,
-                    maxSteps: params.maxSteps,
-                    externalId,
-                });
-                taskResult = await waitForMorphTaskCompletion(taskHandle, config.browserTimeoutMs, pollInterval);
-                const recordingId = taskResult?.recordingId || taskHandle?.recordingId;
-                if (recordingId && recordVideo) {
-                    recording = await morphClient.browser.waitForRecording(recordingId, {
-                        timeout: config.browserRecordingTimeoutMs,
-                        pollInterval,
+                const failover = await withApiKeyFailover(config, clients, "morph", {
+                    toolLabel: "Morph browser automation",
+                    preferredApiKey: profileResolution.selectedApiKey || null,
+                }, async ({ client, apiKey }) => {
+                    activeApiKey = apiKey;
+                    taskHandle = await client.browser.createTask({
+                        url: params.url,
+                        task: params.task,
+                        profileId: profileResolution.profile?.profileId || params.profileId,
+                        auth: params.auth,
+                        model: params.model || profileResolution.profile?.preferredModel || undefined,
+                        recordVideo,
+                        maxSteps: params.maxSteps,
+                        externalId,
                     });
-                    try {
-                        webp = await recording.getWebp({ maxSizeMb: 5 });
+                    taskResult = await waitForMorphTaskCompletion(taskHandle, config.browserTimeoutMs, pollInterval);
+                    const recordingId = taskResult?.recordingId || taskHandle?.recordingId;
+                    if (recordingId && recordVideo) {
+                        recording = await client.browser.waitForRecording(recordingId, {
+                            timeout: config.browserRecordingTimeoutMs,
+                            pollInterval,
+                        });
+                        try {
+                            webp = await recording.getWebp({ maxSizeMb: 5 });
+                        }
+                        catch {
+                            webp = null;
+                        }
                     }
-                    catch {
-                        webp = null;
-                    }
-                }
+                    return { taskHandle, taskResult, recording, webp };
+                });
+                taskHandle = failover.result.taskHandle;
+                taskResult = failover.result.taskResult;
+                recording = failover.result.recording;
+                webp = failover.result.webp;
             }
             catch (error) {
+                if (error?.allKeysBlocked) {
+                    return errorResult(getBlockedApiKeyMessage("Morph browser automation"), {
+                        url: params.url,
+                        task: params.task,
+                        profileId: params.profileId || null,
+                        profileAlias: params.profileAlias || null,
+                    });
+                }
                 return errorResult(`Morph browser automation failed: ${error.message}`, {
                     url: params.url,
                     task: params.task,
@@ -146,7 +165,7 @@ export function buildMorphBrowserUrlTool(config, clients) {
                 success,
                 provider: "morph",
                 baseUrl: config.baseUrl,
-                apiKey: selectedMorph?.apiKey || null,
+                apiKey: activeApiKey,
             });
         },
     };

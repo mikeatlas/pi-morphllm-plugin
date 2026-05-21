@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
 import { formatToolRepairSuggestion, suggestToolRepairWithFastModel } from "../ai.js";
 import { EXISTING_CODE_MARKER } from "../config.js";
 import { isReadonlyAgent, readFile, resolvePath } from "../paths.js";
@@ -127,20 +128,32 @@ export function buildMorphFastApplyTool(config, clients) {
 					);
 				}
 
-				const selectedMorph = clients.morph.withSelectedApiKey?.();
-				const morphClient = selectedMorph?.client || clients.morph;
-				const result = await morphClient.fastApply.applyEdit(
-					{
-						originalCode,
-						codeEdit: normalizedCodeEdit,
-						instruction: params.instructions,
-						filepath: params.target_filepath,
-					},
-					{
-						morphApiUrl: config.baseUrl,
-						generateUdiff: true,
-					},
-				);
+				let result;
+				let activeApiKey = null;
+				try {
+					const failover = await withApiKeyFailover(config, clients, "morph", { toolLabel: "Morph FastApply" }, async ({ client }) => {
+						const nextResult = await client.fastApply.applyEdit(
+							{
+								originalCode,
+								codeEdit: normalizedCodeEdit,
+								instruction: params.instructions,
+								filepath: params.target_filepath,
+							},
+							{
+								morphApiUrl: config.baseUrl,
+								generateUdiff: true,
+							},
+						);
+						return nextResult;
+					});
+					result = failover.result;
+					activeApiKey = failover.apiKey;
+				} catch (error) {
+					if (error?.allKeysBlocked) {
+						return errorResult(getBlockedApiKeyMessage("Morph FastApply"));
+					}
+					throw error;
+				}
 
 				if (!result.success || !result.mergedCode) {
 					return errorResult(
@@ -181,7 +194,7 @@ export function buildMorphFastApplyTool(config, clients) {
 						mergedCode: result.mergedCode,
 						provider: "morph",
 						baseUrl: config.baseUrl,
-						apiKey: selectedMorph?.apiKey || null,
+						apiKey: activeApiKey,
 					},
 				);
 			});

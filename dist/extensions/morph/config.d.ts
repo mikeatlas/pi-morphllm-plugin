@@ -25,6 +25,10 @@ export declare function getMorphConfig(cwd?: string): {
     apiKey: any;
     apiKeys: any[];
     apiKeyFile: any;
+    invalidApiKeyFile: any;
+    apiKeyStatePath: any;
+    invalidApiKeyCooldownMs: any;
+    rateLimitCooldownMs: any;
     apiKeyStrategy: any;
     baseUrl: any;
     fastApplyEnabled: boolean;

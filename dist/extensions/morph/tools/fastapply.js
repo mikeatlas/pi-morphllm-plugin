@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
 import { formatToolRepairSuggestion, suggestToolRepairWithFastModel } from "../ai.js";
 import { EXISTING_CODE_MARKER } from "../config.js";
 import { isReadonlyAgent, readFile, resolvePath } from "../paths.js";
@@ -90,17 +91,30 @@ export function buildMorphFastApplyTool(config, clients) {
                         : "";
                     return errorResult(await buildRepairMessage(`Missing ${EXISTING_CODE_MARKER} markers for existing ${originalLineCount}-line file: ${params.target_filepath}. Next step: read the file, copy 1-3 exact anchor snippets around the intended edits, wrap unchanged regions with ${EXISTING_CODE_MARKER}, then retry morph_fastapply. If the change is a tiny exact one-block replacement, use native edit instead; otherwise add anchors and retry.${smallFileHint}`, { failureKind: "missing_markers", originalLineCount }));
                 }
-                const selectedMorph = clients.morph.withSelectedApiKey?.();
-                const morphClient = selectedMorph?.client || clients.morph;
-                const result = await morphClient.fastApply.applyEdit({
-                    originalCode,
-                    codeEdit: normalizedCodeEdit,
-                    instruction: params.instructions,
-                    filepath: params.target_filepath,
-                }, {
-                    morphApiUrl: config.baseUrl,
-                    generateUdiff: true,
-                });
+                let result;
+                let activeApiKey = null;
+                try {
+                    const failover = await withApiKeyFailover(config, clients, "morph", { toolLabel: "Morph FastApply" }, async ({ client }) => {
+                        const nextResult = await client.fastApply.applyEdit({
+                            originalCode,
+                            codeEdit: normalizedCodeEdit,
+                            instruction: params.instructions,
+                            filepath: params.target_filepath,
+                        }, {
+                            morphApiUrl: config.baseUrl,
+                            generateUdiff: true,
+                        });
+                        return nextResult;
+                    });
+                    result = failover.result;
+                    activeApiKey = failover.apiKey;
+                }
+                catch (error) {
+                    if (error?.allKeysBlocked) {
+                        return errorResult(getBlockedApiKeyMessage("Morph FastApply"));
+                    }
+                    throw error;
+                }
                 if (!result.success || !result.mergedCode) {
                     return errorResult(await buildRepairMessage(`Morph API failed: ${result.error || "unknown error"}. Next step: read the file, tighten code_edit to exact marker-wrapped anchor snippets, then retry morph_fastapply. If the change is a tiny exact one-block replacement, use native edit instead; use native write only for brand new files.`, { failureKind: "morph_api_failed", originalLineCount, morphError: result.error || "unknown error" }));
                 }
@@ -124,7 +138,7 @@ export function buildMorphFastApplyTool(config, clients) {
                     mergedCode: result.mergedCode,
                     provider: "morph",
                     baseUrl: config.baseUrl,
-                    apiKey: selectedMorph?.apiKey || null,
+                    apiKey: activeApiKey,
                 });
             });
         },

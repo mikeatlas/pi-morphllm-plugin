@@ -1,14 +1,22 @@
+import { isApiKeyBlocked } from "./api-keys.js";
+
 export function createApiKeySelector(config) {
 	const apiKeys = config.apiKeys || [];
 	let roundRobinIndex = 0;
 	return () => selectApiKey(config, apiKeys, roundRobinIndex++);
 }
 
+function selectableApiKeys(config, apiKeys) {
+	const active = apiKeys.filter((apiKey) => !isApiKeyBlocked(apiKey, { statePath: config.apiKeyStatePath }));
+	return active.length ? active : [];
+}
+
 function selectApiKey(config, apiKeys, index) {
-	if (apiKeys.length === 0) return null;
-	if (apiKeys.length === 1) return apiKeys[0];
-	if (config.apiKeyStrategy === "random") return apiKeys[Math.floor(Math.random() * apiKeys.length)];
-	return apiKeys[index % apiKeys.length];
+	const activeApiKeys = selectableApiKeys(config, apiKeys);
+	if (activeApiKeys.length === 0) return null;
+	if (activeApiKeys.length === 1) return activeApiKeys[0];
+	if (config.apiKeyStrategy === "random") return activeApiKeys[Math.floor(Math.random() * activeApiKeys.length)];
+	return activeApiKeys[index % activeApiKeys.length];
 }
 
 export function createRotatingMorphClient(ClientClass, buildOptions, selectApiKey) {

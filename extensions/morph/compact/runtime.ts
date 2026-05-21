@@ -6,6 +6,7 @@ import {
 	getCompactTokenBudget,
 	trimMessagesForCompaction,
 } from "./budget.js";
+import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
 import { compactThresholdToChars, estimateCharsFromMessages } from "../utils.js";
 
 export const MORPH_COMPACT_LABEL = "Morph compacting context...";
@@ -145,7 +146,8 @@ export function finishAutoCompactAttempt(state, outcome = "skip", detail = "") {
 export function queueAutoCompactContinue(pi, ctx, prompt = "continue") {
 	if (ctx?.hasPendingMessages?.()) return false;
 	try {
-		pi.sendUserMessage(prompt, { deliverAs: "followUp", triggerTurn: true });
+		// After compaction the active session may end on an assistant summary; follow-up delivery can make the core agent call continue() from that assistant. Queue as the next user turn instead.
+		pi.sendUserMessage(prompt, { deliverAs: "nextTurn", triggerTurn: true });
 		return true;
 	} catch {
 		return false;
@@ -471,8 +473,6 @@ export async function runMorphCompaction(
 	}
 
 	try {
-		const selectedCompact = clients.compact.withSelectedApiKey?.();
-		const compactClient = selectedCompact?.client || clients.compact;
 		const inputChars = estimateCompactInputChars(compactInput);
 		const totalChars = estimateCharsFromMessages(messages);
 		const keptChars = Math.max(0, totalChars - inputChars);
@@ -487,13 +487,18 @@ export async function runMorphCompaction(
 		let compressionRatio = mode === "emergency" ? config.compactEmergencyRatio : config.compactRatio;
 		let result = null;
 		let outputChars = 0;
+		let activeApiKey = null;
 		for (let pass = 1; pass <= maxPasses; pass += 1) {
-			result = await compactMessagesWithBudget(
-				compactClient,
-				workingInput,
-				config,
-				mode === "emergency" ? { ...buildEmergencyCompactOptions(config), compressionRatio } : {},
-			);
+			const failover = await withApiKeyFailover(config, clients, "compact", { toolLabel: "Morph compact" }, async ({ client, apiKey }) => {
+				activeApiKey = apiKey;
+				return compactMessagesWithBudget(
+					client,
+					workingInput,
+					config,
+					mode === "emergency" ? { ...buildEmergencyCompactOptions(config), compressionRatio } : {},
+				);
+			});
+			result = failover.result;
 			outputChars = result.output?.length || 0;
 			const estimatedPostCompactChars = keptChars + outputChars;
 			passStats.push({
@@ -534,7 +539,7 @@ export async function runMorphCompaction(
 				outputChars,
 				estimatedPostCompactChars: keptChars + outputChars,
 				savedChars: Math.max(0, inputChars - outputChars),
-				apiKey: selectedCompact?.apiKey || null,
+				apiKey: activeApiKey,
 				chunkCount: result.chunkCount,
 				chunked: result.chunked,
 				attempts: passStats.reduce((total, pass) => total + (pass.attempts || 0), 0),
@@ -553,6 +558,10 @@ export async function runMorphCompaction(
 			},
 		};
 	} catch (error) {
+		if (error?.allKeysBlocked) {
+			if (strict) throw new Error(getBlockedApiKeyMessage("Morph compact"));
+			return;
+		}
 		if (strict) throw error;
 		if (ctx.hasUI) {
 			options.notify?.(ctx, `Morph compact failed: ${error.message}`, "warning");

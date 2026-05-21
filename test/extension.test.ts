@@ -487,6 +487,7 @@ test("extension still registers Morph tools without API key", { skip: !!extensio
 		assert.ok(pi.commands.has("morph_settings"));
 		assert.ok(pi.commands.has("morph_autotest"));
 		assert.ok(pi.commands.has("morph_compact"));
+		assert.ok(pi.commands.has("morph_test_keys"));
 	} finally {
 		process.chdir(previousCwd);
 		if (previousHome === undefined) delete process.env.HOME;
@@ -1518,7 +1519,7 @@ test("proactive auto compact compacts and queues resume follow-up internally", {
 
 		assert.equal(compactCalls, 1);
 		assert.deepEqual(sentMessages, [
-			{ content: "continue the previous task", options: { deliverAs: "followUp", triggerTurn: true } },
+			{ content: "continue the previous task", options: { deliverAs: "nextTurn", triggerTurn: true } },
 		]);
 	} finally {
 		process.chdir(previousCwd);
@@ -1807,7 +1808,7 @@ test("message_end force-triggers auto compact and continuation for context windo
 		assert.deepEqual(sentMessages, [
 			{
 				content: "continue the previous task",
-				options: { deliverAs: "followUp", triggerTurn: true },
+				options: { deliverAs: "nextTurn", triggerTurn: true },
 			},
 		]);
 	} finally {
@@ -1919,7 +1920,7 @@ test("message_end uses Fast Model classifier and smart continuation for unknown 
 		assert.deepEqual(sentMessages, [
 			{
 				content: "Continue the previous task. Resume by validating the compacted overflow recovery path.",
-				options: { deliverAs: "followUp", triggerTurn: true },
+				options: { deliverAs: "nextTurn", triggerTurn: true },
 			},
 		]);
 	} finally {

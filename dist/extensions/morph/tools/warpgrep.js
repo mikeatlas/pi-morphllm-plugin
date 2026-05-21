@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { Type } from "typebox";
 import { fetchGitHubRepoSuggestions, formatPublicRepoResolutionFailure, lookupGitHubRepository, resolvePublicRepoLocator, } from "../github.js";
+import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
 import { errorResult, renderMorphCall, renderMorphResult, textResult } from "../result.js";
 import { appendRuntimeNotes, buildToolRuntimeNotes, formatWarpGrepResult, formatWarpGrepStep, } from "../utils.js";
 function buildClientUnavailableError(clients, fallbackHint) {
@@ -45,36 +46,42 @@ export function buildWarpGrepTool(config, clients) {
                 return errorResult("WarpGrep local search requires ripgrep (`rg`) to be installed and available on PATH. Fallback: use bash with rg and then read matching files.");
             }
             try {
-                const selectedWarpGrep = clients.warpGrep.withSelectedApiKey?.();
-                const warpGrepClient = selectedWarpGrep?.client || clients.warpGrep;
-                const generator = warpGrepClient.execute({
-                    searchTerm: params.search_term,
-                    repoRoot: ctx.cwd,
-                    streamSteps: true,
-                });
-                let result;
-                for (;;) {
-                    const next = await generator.next();
-                    if (next.done) {
-                        result = next.value;
-                        break;
-                    }
-                    _onUpdate?.(textResult(formatWarpGrepStep(next.value), {
-                        provider: "morph",
-                        baseUrl: config.baseUrl,
+                let selectedApiKey = null;
+                const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: "WarpGrep" }, async ({ client, apiKey }) => {
+                    selectedApiKey = apiKey;
+                    const generator = client.execute({
                         searchTerm: params.search_term,
-                        apiKey: selectedWarpGrep?.apiKey || null,
-                        streaming: true,
-                    }));
-                }
-                return textResult(formatWarpGrepResult(result), {
+                        repoRoot: ctx.cwd,
+                        streamSteps: true,
+                    });
+                    let result;
+                    for (;;) {
+                        const next = await generator.next();
+                        if (next.done) {
+                            result = next.value;
+                            break;
+                        }
+                        _onUpdate?.(textResult(formatWarpGrepStep(next.value), {
+                            provider: "morph",
+                            baseUrl: config.baseUrl,
+                            searchTerm: params.search_term,
+                            apiKey: selectedApiKey,
+                            streaming: true,
+                        }));
+                    }
+                    return result;
+                });
+                return textResult(formatWarpGrepResult(failover.result), {
                     provider: "morph",
                     baseUrl: config.baseUrl,
                     searchTerm: params.search_term,
-                    apiKey: selectedWarpGrep?.apiKey || null,
+                    apiKey: failover.apiKey,
                 });
             }
             catch (error) {
+                if (error?.allKeysBlocked) {
+                    return errorResult(getBlockedApiKeyMessage("WarpGrep"));
+                }
                 return errorResult(`WarpGrep search failed: ${error.message}. Fallback: use bash with rg and then read matching files.`);
             }
         },
@@ -119,43 +126,49 @@ export function buildWarpGrepGithubTool(config, clients) {
                 return errorResult(formatPublicRepoResolutionFailure(locator.repo, repoLookup.detail, suggestions));
             }
             try {
-                const selectedWarpGrep = clients.warpGrep.withSelectedApiKey?.();
-                const warpGrepClient = selectedWarpGrep?.client || clients.warpGrep;
-                const stream = warpGrepClient.searchGitHub({
-                    searchTerm: params.search_term,
-                    github: locator.repo,
-                    branch: params.branch,
-                    streamSteps: true,
-                });
-                let result;
-                for (;;) {
-                    const next = await stream.next();
-                    if (next.done) {
-                        result = next.value;
-                        break;
-                    }
-                    _onUpdate?.(textResult(formatWarpGrepStep(next.value), {
-                        provider: "morph",
-                        baseUrl: config.baseUrl,
-                        repository: locator.repo,
+                let selectedApiKey = null;
+                const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: "WarpGrep GitHub" }, async ({ client, apiKey }) => {
+                    selectedApiKey = apiKey;
+                    const stream = client.searchGitHub({
                         searchTerm: params.search_term,
-                        apiKey: selectedWarpGrep?.apiKey || null,
-                        streaming: true,
-                    }));
-                }
-                if (!result.success) {
-                    const suggestions = await fetchGitHubRepoSuggestions(locator.repo, params.search_term).catch(() => []);
-                    return errorResult(formatPublicRepoResolutionFailure(locator.repo, result.error, suggestions));
-                }
-                return textResult(`Repository: ${locator.repo}\n\n${formatWarpGrepResult(result)}`, {
+                        github: locator.repo,
+                        branch: params.branch,
+                        streamSteps: true,
+                    });
+                    let result;
+                    for (;;) {
+                        const next = await stream.next();
+                        if (next.done) {
+                            result = next.value;
+                            break;
+                        }
+                        _onUpdate?.(textResult(formatWarpGrepStep(next.value), {
+                            provider: "morph",
+                            baseUrl: config.baseUrl,
+                            repository: locator.repo,
+                            searchTerm: params.search_term,
+                            apiKey: selectedApiKey,
+                            streaming: true,
+                        }));
+                    }
+                    if (!result.success) {
+                        const suggestions = await fetchGitHubRepoSuggestions(locator.repo, params.search_term).catch(() => []);
+                        return errorResult(formatPublicRepoResolutionFailure(locator.repo, result.error, suggestions));
+                    }
+                    return result;
+                });
+                return textResult(`Repository: ${locator.repo}\n\n${formatWarpGrepResult(failover.result)}`, {
                     provider: "morph",
                     baseUrl: config.baseUrl,
                     repository: locator.repo,
                     searchTerm: params.search_term,
-                    apiKey: selectedWarpGrep?.apiKey || null,
+                    apiKey: failover.apiKey,
                 });
             }
             catch (error) {
+                if (error?.allKeysBlocked) {
+                    return errorResult(getBlockedApiKeyMessage("WarpGrep GitHub"));
+                }
                 const suggestions = await fetchGitHubRepoSuggestions(locator.repo, params.search_term).catch(() => []);
                 return errorResult(`${formatPublicRepoResolutionFailure(locator.repo, error.message, suggestions)}\n\nFallback: use GitHub search/file tools or web search.`);
             }

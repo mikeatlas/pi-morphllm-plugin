@@ -118,6 +118,8 @@ test("prefers global ~/.pi/agent/morph.json over project files", async () => {
 		assert.equal(config.statsDashboard.host, "127.0.0.1");
 		assert.equal(config.statsDashboard.port, 47631);
 		assert.equal(config.statsDashboard.autoOpen, true);
+		assert.equal(config.invalidApiKeyCooldownMs, 14 * 24 * 60 * 60 * 1000);
+		assert.ok(config.apiKeyStatePath.endsWith(path.join(".pi", "agent", "morph-api-keys.json")));
 		assert.equal(config.statsDashboard.retentionDays, 30);
 		assert.equal(config.fastModel.enabled, false);
 		assert.equal(config.fastModel.model, "morph-dsv4flash");

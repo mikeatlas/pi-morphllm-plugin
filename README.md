@@ -290,6 +290,13 @@ Supported strategies:
 - `round-robin` - rotate sequentially between configured keys
 - `random` - choose a random configured key for each client call
 
+Invalid-key failover and quarantine:
+
+- Auth failures such as `401`, `403`, `unauthorized`, `forbidden`, or `invalid api key` immediately quarantine the failing key.
+- Quarantined keys are skipped by future client selection until the cooldown expires.
+- Same-call failover is built in: when one key fails authentication, Pi Morph retries the same operation with the next usable key in the configured list.
+- Preferred or sticky keys still run first when applicable, then fall through to the remaining keys on auth failure.
+
 The key file parser also ignores blank lines and `#` comments.
 If a line contains pipe-delimited metadata like `name|label|sk-key`, Pi Morph uses the third field as the API key.
 
@@ -302,6 +309,8 @@ Runtime config lives inside `morph.json`:
 | `apiKey` | none | Morph API key, or `multiple` to load keys from `apiKeyFile`. |
 | `apiKeyFile` | `~/.pi/agent/morph.env` | File containing Morph API keys when `apiKey` is `multiple`. |
 | `apiKeyStrategy` | `round-robin` | API key selection strategy for multiple keys: `round-robin` or `random`. |
+| `apiKeyStatePath` | `~/.pi/agent/morph-api-keys.json` | Local state file used to track invalid-key quarantine and cooldown expiry. |
+| `invalidApiKeyCooldownMs` | `1209600000` | Cooldown window in milliseconds before an auth-failed key becomes eligible again; default is 14 days. |
 | `editEnabled` | `true` | Registers `morph_fastapply`. |
 | `warpgrepEnabled` | `true` | Registers `warpgrep_codebase_search`. |
 | `warpgrepGithubEnabled` | `true` | Registers `warpgrep_github_search`. |
@@ -361,6 +370,7 @@ Invalid routing mode strings automatically fall back to safe defaults:
 - `/morph_status` shows the loaded config path, API key status, live API probe result, SDK status, base URL, feature flags, routing mode state, and whether Morph-first guidance is active.
 - `/morph_settings` opens a simple interactive menu for updating routing settings in `morph.json`.
 - `/morph_selftest` runs end-to-end checks for the API probe, FastApply, local WarpGrep, GitHub WarpGrep, compact, and reports Preview PR readiness or missing setup.
+- `/morph_test_keys` tests every configured API key, clears keys that now pass, and keeps auth-failed keys quarantined for the configured cooldown window.
 - `/morph_autotest` starts interactive URL-first autotest intake by default, or accepts a JSON context payload and returns an executable subflow-based autotest plan plus markdown report.
 - `/morph_stats` appears only when `statsDashboard.enabled` is `true`, and prints the dashboard URL, bind host, port, storage path, quick usage summary, and SSH port-forward hint for localhost binds.
 - `/morph_compact` is explicit and Morph-only: the manual command requires Morph compaction and reports a clear warning when compaction cannot run.
@@ -416,6 +426,8 @@ Example `/morph_status` fields:
 - `Manual /morph_compact` will report a warning if there are no older messages available to compact.
 
 `/morph_status` is the main summary view. Use `/morph_settings` when you want to change config interactively instead of editing JSON by hand. Reload the extension or session after credential or key-file changes so Morph clients are rebuilt with the new config. The footer also shows `MorphLLM` plus the loaded API key count, including the active strategy when multiple keys are configured.
+
+Use `/morph_test_keys` after rotating credentials, recovering a previously invalid key, or when all keys appear blocked and you want to re-probe the pool immediately instead of waiting for the cooldown window to expire.
 
 ## Stats Dashboard
 
