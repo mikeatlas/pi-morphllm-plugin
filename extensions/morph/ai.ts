@@ -110,14 +110,18 @@ function isFastModelRetryableError(error) {
 	return error?.name === "AbortError" || /timeout|aborted|network|fetch failed/i.test(error?.message || "");
 }
 
-async function requestFastModelJSON(config, clients, payload, schema) {
+async function requestFastModelJSON(config, clients, payload, schema, options?: { maxAttempts?: number }) {
 	const fastModel = resolveFastModelConfig(config);
 	if (!fastModel.enabled) return null;
 
+	const maxAttempts = options?.maxAttempts || Infinity;
+	let attempts = 0;
 	const runningUnderNodeTest = process.env.npm_lifecycle_event === "test" || process.env.NODE_TEST_CONTEXT;
 	const shouldMutateKeyState = (globalThis.__PI_MORPH_TEST_CLIENTS__ || runningUnderNodeTest) ? config.mutateApiKeyStateInTests === true : true;
 	for (const apiKey of getOrderedFastModelApiKeys(config, clients)) {
 		for (const model of fastModel.models) {
+			if (attempts >= maxAttempts) return null;
+			attempts++;
 			try {
 				return await fetchFastModelJSON(fastModel, apiKey, payload, schema, model);
 			} catch (error) {
@@ -453,6 +457,7 @@ export async function distillContextResearchWithFastModel(config, clients, paylo
 				required: ["directAnswer", "mechanism", "files", "evidence", "risks", "recommendedReads", "confidence"],
 			},
 		},
+		{ maxAttempts: 2 },
 	);
 	if (!result || typeof result !== "object") return null;
 	return {

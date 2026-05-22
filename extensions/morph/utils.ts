@@ -231,15 +231,15 @@ export function buildMorphSystemRoutingHint(config) {
 			),
 			buildFallbackLine(
 				fallbackEnabled,
-				"If warpgrep_codebase_search is unavailable, fall back to bash with rg and then read matching files.",
+				"If warpgrep_codebase_search is unavailable, fall back to semble search if available, then bash with rg and read matching files.",
 			),
 			buildFallbackLine(
 				fallbackEnabled,
-				"If warpgrep_github_search is unavailable, fall back to GitHub search/file tools or web search.",
+				"If warpgrep_github_search is unavailable, fall back to GitHub MCP tools if available, then GitHub search/file tools or web search.",
 			),
 			buildFallbackLine(
 				fallbackEnabled,
-				"If morph_context_research is unavailable, fall back to warpgrep_codebase_search or bash with rg for local research.",
+				"If morph_context_research is unavailable, fall back to semble search if available, then warpgrep_codebase_search or bash with rg for local research.",
 			),
 		]
 			.filter(Boolean)
@@ -298,6 +298,9 @@ export function buildMorphSystemRoutingHint(config) {
 			"- Use morph_context_research for broad local codebase understanding, audits, architecture explanations, debugging investigations, and planning before reading many files manually.",
 		);
 		lines.push(
+			"- Do NOT use morph_context_research when the question requires external/internet knowledge (third-party API docs, libraries not in the codebase, external services). Use web search instead.",
+		);
+		lines.push(
 			"- morph_context_research modes: use mode=\"brief\" for quick explanations or initial planning; mode=\"evidence\" when the user asks for proof, relevant code, citations, audits, or comparisons; mode=\"deep\" for complex cross-file debugging, migration planning, or cross-system/module comparisons. Omit mode if unsure; never pass detailed/full/default.",
 		);
 		lines.push(
@@ -314,7 +317,7 @@ export function buildMorphSystemRoutingHint(config) {
 		);
 		if (fallbackEnabled) {
 			lines.push(
-				"- If warpgrep_codebase_search fails, fall back to bash with rg and then read matching files.",
+				"- If warpgrep_codebase_search fails, fall back to semble search if available, then bash with rg and read matching files.",
 			);
 		}
 	}
@@ -328,7 +331,7 @@ export function buildMorphSystemRoutingHint(config) {
 		);
 		if (fallbackEnabled) {
 			lines.push(
-				"- If warpgrep_github_search fails, fall back to GitHub search/file tools or web search.",
+				"- If warpgrep_github_search fails, fall back to GitHub MCP tools if available, then GitHub search/file tools or web search.",
 			);
 		}
 	}
@@ -413,8 +416,8 @@ export function buildToolRuntimeNotes(toolName, config) {
 			if (config.routing?.fallbackToNativeTools !== false) {
 				notes.push(
 					config.apiKey
-						? "If warpgrep_codebase_search fails, fall back to bash with rg and then read matching files."
-						: "Fallback: use bash with rg and then read matching files.",
+						? "If warpgrep_codebase_search fails, fall back to semble search if available, then bash with rg and read matching files."
+						: "Fallback: use semble search if available, then bash with rg and read matching files.",
 				);
 			}
 			return notes;
@@ -443,8 +446,8 @@ export function buildToolRuntimeNotes(toolName, config) {
 			if (config.routing?.fallbackToNativeTools !== false) {
 				notes.push(
 					config.apiKey
-						? "If warpgrep_github_search fails, fall back to GitHub search/file tools or web search."
-						: "Fallback: use GitHub search/file tools or web search.",
+						? "If warpgrep_github_search fails, fall back to GitHub MCP tools if available, then GitHub search/file tools or web search."
+						: "Fallback: use GitHub MCP tools if available, then GitHub search/file tools or web search.",
 				);
 			}
 			return notes;

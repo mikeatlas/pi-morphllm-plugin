@@ -22,6 +22,49 @@ import {
 	normalizeWarpGrepContexts,
 } from "../utils.js";
 
+/* ─── Interfaces ─── */
+
+interface ResearchContext {
+	file: string;
+	lines: [number, number][] | string;
+	content: string;
+	source: string;
+}
+
+interface NormalizedResearchOptions {
+	question: string;
+	scope: "local" | "github";
+	mode: "brief" | "evidence" | "deep";
+	maxContexts: number;
+	maxInputChars: number;
+	maxOutputChars: number;
+	includeRawContexts: boolean;
+	includeTests: "auto" | "true" | "false";
+	owner_repo?: string;
+	github_url?: string;
+	branch?: string;
+	repository?: string;
+	cwd?: string;
+}
+
+interface CollectionResult {
+	contexts: ResearchContext[];
+	reason?: string;
+	apiKey?: string;
+}
+
+interface DistillationResult {
+	directAnswer: string;
+	mechanism: string;
+	files: { path: string; why: string }[];
+	evidence: { path: string; fact: string }[];
+	risks: string[];
+	recommendedReads: { path: string; why: string }[];
+	confidence: number;
+}
+
+/* ─── Helpers ─── */
+
 const execFileAsync = promisify(execFile);
 const DEFAULT_EXCLUDED_DIRS = new Set([".git", "node_modules", "dist-test", "coverage", ".serena"]);
 const DEFAULT_EXCLUDED_FILES = /(^package-lock\.json$|^pnpm-lock\.yaml$|^yarn\.lock$|\.png$|\.jpg$|\.jpeg$|\.gif$|\.webp$|\.pdf$|\.zip$|\.gz$|\.wasm$)/i;
@@ -42,23 +85,23 @@ function clampNumber(value, fallback, min, max) {
 	return Math.max(min, Math.min(max, Math.floor(number)));
 }
 
-function inferModeFromQuestion(question) {
+function inferModeFromQuestion(question): "brief" | "evidence" | "deep" {
 	const normalized = String(question || "").toLowerCase();
 	if (/\b(deep|comprehensive|thorough|complex|migration|migrate|investigate|debug|debugging|root cause|cross[- ]?(file|module|system|repo|repository)|compare .*\bwith\b|vs\.?|versus)\b/.test(normalized)) return "deep";
 	if (/\b(evidence|proof|prove|citation|citations|source|sources|snippet|snippets|code|references?|file references?|audit|risky|risks?|bugs?|edge cases?|compare|comparison|mismatch|mismatches|divergen(ce|t)|background|worker|manual refresh|stale|missing parsing)\b/.test(normalized)) return "evidence";
 	return "brief";
 }
 
-function normalizeMode(value, question = "") {
+function normalizeMode(value, question = ""): "brief" | "evidence" | "deep" {
 	if (value === undefined || value === null || value === "") return inferModeFromQuestion(question);
 	const normalized = String(value).toLowerCase().trim();
-	if (["brief", "evidence", "deep"].includes(normalized)) return normalized;
+	if (["brief", "evidence", "deep"].includes(normalized)) return normalized as "brief" | "evidence" | "deep";
 	if (["detailed", "detail", "full", "expanded", "comprehensive", "thorough"].includes(normalized)) return "deep";
 	if (["raw", "sources", "source", "citations", "proof"].includes(normalized)) return "evidence";
 	return inferModeFromQuestion(question);
 }
 
-function normalizeParams(params, config): any {
+function normalizeParams(params, config): NormalizedResearchOptions {
 	const question = String(params.question || params.search_term || "").trim();
 	const mode = normalizeMode(params.mode, question);
 	const includeRawContexts = params.includeRawContexts === true || (params.includeRawContexts !== false && (mode === "evidence" || mode === "deep"));
@@ -132,11 +175,11 @@ function getMinimumUsefulContextCount(options) {
 	return /\b(investigate|debug|root cause|worker|background|manual|stale|missing|parsing|divergen)/i.test(options.question) ? 3 : 1;
 }
 
-function mergeContexts(primary, secondary, options) {
+function mergeContexts(primary, secondary, options: NormalizedResearchOptions): ResearchContext[] {
 	return normalizeContexts([...(primary || []), ...(secondary || [])], options);
 }
 
-function normalizeContexts(contexts, options) {
+function normalizeContexts(contexts, options: NormalizedResearchOptions): ResearchContext[] {
 	const seen = new Set();
 	const normalized = [];
 	let remaining = options.maxInputChars;
@@ -146,6 +189,10 @@ function normalizeContexts(contexts, options) {
 		const file = normalizeContextPath(rawFile, options);
 		const content = String(context?.content || "");
 		if (!file || !content.trim() || !isUsablePath(file, options.includeTests)) continue;
+		// Skip contexts that are mostly filtered markers (low signal)
+		const contentLines = content.split("\n");
+		const filteredCount = contentLines.filter((l) => /^\(filtered \d+ lines?\)$/.test(l.trim())).length;
+		if (contentLines.length > 3 && filteredCount / contentLines.length > 0.7) continue;
 		const key = `${file}:${lineRangesToString(context.lines)}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
@@ -157,36 +204,94 @@ function normalizeContexts(contexts, options) {
 	return normalized;
 }
 
-async function collectWarpGrepContexts(config, clients, options, ctx, onUpdate) {
+async function collectWarpGrepContexts(config, clients, options: NormalizedResearchOptions, ctx, onUpdate, signal?: AbortSignal): Promise<CollectionResult> {
 	if (!config.apiKey || !clients.warpGrep) return { contexts: [], reason: "remote research unavailable: API key or SDK missing" };
-	const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: options.scope === "github" ? "WarpGrep GitHub" : "WarpGrep", maxAttempts: config.warpGrepMaxKeyAttempts || 5 }, async ({ client, apiKey }) => {
-		const stream = options.scope === "github"
-			? client.searchGitHub({ searchTerm: options.question, github: options.repository, branch: options.branch, streamSteps: true })
-			: client.execute({ searchTerm: options.question, repoRoot: ctx.cwd, streamSteps: true });
-		let result;
-		for (;;) {
-			const next = await stream.next();
-			if (next.done) {
-				result = next.value;
-				break;
+	signal?.throwIfAborted();
+	const timeoutMs = config.warpGrepTimeoutMs || 60000;
+	const collectWithFailover = async (): Promise<CollectionResult> => {
+		const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: options.scope === "github" ? "WarpGrep GitHub" : "WarpGrep", maxAttempts: config.warpGrepMaxKeyAttempts || 5 }, async ({ client, apiKey }) => {
+			const stream = options.scope === "github"
+				? client.searchGitHub({ searchTerm: options.question, github: options.repository, branch: options.branch, streamSteps: true })
+				: client.execute({ searchTerm: options.question, repoRoot: ctx.cwd, streamSteps: true });
+			let result;
+			for (;;) {
+				signal?.throwIfAborted();
+				const next = await stream.next();
+				if (next.done) {
+					result = next.value;
+					break;
+				}
+				onUpdate?.(textResult(formatWarpGrepStep(next.value), { provider: "morph", apiKey, streaming: true }));
 			}
-			onUpdate?.(textResult(formatWarpGrepStep(next.value), { provider: "morph", apiKey, streaming: true }));
-		}
-		return result;
-	});
-	const result = failover.result;
-	if (!result?.success) return { contexts: [], reason: result?.error || "remote research returned no success result", apiKey: failover.apiKey };
-	return { contexts: normalizeWarpGrepContexts(result.contexts), apiKey: failover.apiKey };
+			return result;
+		});
+		const result = failover.result;
+		if (!result?.success) return { contexts: [], reason: result?.error || "remote research returned no success result", apiKey: failover.apiKey };
+		return { contexts: normalizeWarpGrepContexts(result.contexts), apiKey: failover.apiKey };
+	};
+	return Promise.race([
+		collectWithFailover(),
+		new Promise<CollectionResult>((resolve) => {
+			const timer = setTimeout(() => resolve({ contexts: [], reason: `WarpGrep timed out after ${timeoutMs}ms` }), timeoutMs);
+			if (typeof timer.unref === "function") timer.unref();
+		}),
+	]);
 }
 
-async function runRg(args, cwd) {
+async function runRg(args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
 	try {
+		signal?.throwIfAborted();
 		const normalizedArgs = args.includes("--no-config") ? args : ["--no-config", ...args];
-		const { stdout } = await execFileAsync("rg", normalizedArgs, { cwd, maxBuffer: 1024 * 1024 * 8, timeout: 10000 });
+		const { stdout } = await execFileAsync("rg", normalizedArgs, { cwd, maxBuffer: 1024 * 1024 * 8, timeout: 10000, ...(signal ? { signal } : {}) });
 		return stdout;
-	} catch (error) {
+	} catch (error: any) {
+		if (signal?.aborted) throw signal.reason || new Error("aborted");
 		if (error?.stdout) return error.stdout;
 		return "";
+	}
+}
+
+let _sembleAvailableCache: boolean | null = null;
+async function hasSembleAvailable(cwd: string): Promise<boolean> {
+	if (_sembleAvailableCache !== null) return _sembleAvailableCache;
+	try {
+		await execFileAsync("semble", ["search", "--help"], { cwd, timeout: 5000 });
+		_sembleAvailableCache = true;
+	} catch {
+		_sembleAvailableCache = false;
+	}
+	return _sembleAvailableCache;
+}
+
+function parseSembleOutput(output: string, includeTests: string): ResearchContext[] {
+	const contexts: ResearchContext[] = [];
+	const blocks = output.split(/^## \d+\.\s+/m).slice(1);
+	for (const block of blocks) {
+		const headerMatch = block.match(/^(.+?):(\d+)-(\d+)\s+\[score=([\d.]+)\]/);
+		if (!headerMatch) continue;
+		const file = headerMatch[1].trim();
+		const startLine = Number(headerMatch[2]);
+		const endLine = Number(headerMatch[3]);
+		if (!isUsablePath(file, includeTests)) continue;
+		const codeMatch = block.match(/```[\s\S]*?\n([\s\S]*?)```/);
+		const content = codeMatch ? codeMatch[1].trimEnd() : "";
+		if (!content.trim()) continue;
+		contexts.push({ file, lines: [[startLine, endLine]], content, source: "semble" });
+	}
+	return contexts;
+}
+
+async function collectSembleContexts(options: NormalizedResearchOptions, ctx, signal?: AbortSignal): Promise<CollectionResult> {
+	try {
+		signal?.throwIfAborted();
+		const args = ["search", options.question, ".", "--top-k", String(Math.min(options.maxContexts, 20))];
+		const { stdout } = await execFileAsync("semble", args, { cwd: ctx.cwd, maxBuffer: 1024 * 1024 * 8, timeout: 30000, ...(signal ? { signal } : {}) });
+		const contexts = parseSembleOutput(stdout, options.includeTests);
+		if (contexts.length === 0) return { contexts: [], reason: "Semble returned no usable results" };
+		return { contexts };
+	} catch (error: any) {
+		if (signal?.aborted) throw signal.reason || new Error("aborted");
+		return { contexts: [], reason: `Semble search failed: ${error?.message || error}` };
 	}
 }
 
@@ -201,18 +306,31 @@ function scorePath(file, terms, hitCount, includeTests) {
 	return score;
 }
 
-async function collectLocalContexts(options, ctx) {
+async function collectLocalContexts(options: NormalizedResearchOptions, ctx, signal?: AbortSignal, useSemble = true): Promise<CollectionResult> {
+	// Try Semble first (semantic search, more accurate)
+	if (useSemble && await hasSembleAvailable(ctx.cwd)) {
+		const semble = await collectSembleContexts(options, ctx, signal);
+		if (semble.contexts.length > 0) return semble;
+	}
+
+	// Fallback to rg
 	const terms = tokenizeQuestion(options.question);
 	if (!(await hasRipgrepAvailable(ctx.cwd))) {
 		return { contexts: [], reason: "Local fallback requires ripgrep (`rg`) to be installed and available on PATH." };
 	}
-	const filesRaw = await runRg(["--files", ...RG_EXCLUDE_ARGS], ctx.cwd);
+	signal?.throwIfAborted();
+	const filesRaw = await runRg(["--files", ...RG_EXCLUDE_ARGS], ctx.cwd, signal);
 	const allFiles = filesRaw.split(/\r?\n/)
 		.map((file) => toRepoRelativePath(file, ctx.cwd))
 		.filter((file) => file && isUsablePath(file, options.includeTests));
-	const hits = new Map();
-	for (const term of terms.slice(0, 6)) {
-		const output = await runRg(["-n", "--fixed-strings", "--ignore-case", ...RG_EXCLUDE_ARGS, term, "."], ctx.cwd);
+	const hits = new Map<string, { line: number; text: string }[]>();
+
+	// Parallel rg searches for all terms
+	const searchTerms = terms.slice(0, 6);
+	const outputs = await Promise.all(
+		searchTerms.map((term) => runRg(["-n", "--fixed-strings", "--ignore-case", ...RG_EXCLUDE_ARGS, term, "."], ctx.cwd, signal)),
+	);
+	for (const output of outputs) {
 		for (const line of output.split(/\r?\n/)) {
 			if (!line.trim()) continue;
 			const match = line.match(/^([^:]+):(\d+):(.*)$/);
@@ -257,7 +375,7 @@ async function collectLocalContexts(options, ctx) {
 	return { contexts };
 }
 
-function hasUsableDistillation(distillation) {
+function hasUsableDistillation(distillation): distillation is DistillationResult {
 	if (!distillation) return false;
 	const directAnswer = String(distillation.directAnswer || "").trim().toLowerCase();
 	const hasGrounding = Array.isArray(distillation.evidence) && distillation.evidence.length > 0 && Array.isArray(distillation.recommendedReads) && distillation.recommendedReads.length > 0;
@@ -265,7 +383,7 @@ function hasUsableDistillation(distillation) {
 	return hasGrounding && !looksLikeRestatement;
 }
 
-function formatDistillation(distillation) {
+function formatDistillation(distillation: DistillationResult): string {
 	if (!distillation) return "";
 	const lines = [];
 	lines.push("## Direct Answer", distillation.directAnswer || "No direct answer produced.", "");
@@ -287,11 +405,25 @@ function formatExtractiveSummary(contexts, mode) {
 	for (const context of contexts) lines.push(`- \`${context.file}\` - ${lineRangesToString(context.lines)}`);
 	lines.push("", "## Evidence");
 	for (const context of contexts.slice(0, 8)) {
-		const snippet = context.content.split("\n").find((line) => line.trim()) || "snippet collected";
-		lines.push(`- \`${context.file}\` - ${snippet.trim().slice(0, 220)}`);
+		const meaningful = context.content.split("\n")
+			.filter((line) => line.trim() && !/^\(filtered \d+ lines?\)$/.test(line.trim()))
+			.slice(0, 5)
+			.map((line) => line.trim())
+			.join(" | ");
+		lines.push(`- \`${context.file}\` - ${(meaningful || "content collected").slice(0, 300)}`);
 	}
 	lines.push("", "## Risks / Unknowns", "- Research distillation was unavailable; verify key files manually before editing.", "", "## Recommended Next Reads");
 	for (const context of contexts.slice(0, 6)) lines.push(`- \`${context.file}\` - read before changing related behavior`);
+	lines.push("", "## Key Code Excerpts");
+	for (const context of contexts.slice(0, 4)) {
+		const excerpt = context.content.split("\n")
+			.filter((line) => !/^\(filtered \d+ lines?\)$/.test(line.trim()))
+			.slice(0, 15)
+			.join("\n");
+		if (excerpt.trim()) {
+			lines.push(`\n### ${context.file} (${lineRangesToString(context.lines)})`, "```", excerpt.trim(), "```");
+		}
+	}
 	return lines.join("\n");
 }
 
@@ -307,14 +439,15 @@ function formatRawContexts(contexts) {
 
 function formatResearchPreview(text, expanded) {
 	const lines = String(text || "").split("\n");
-	const keepSections = expanded
-		? ["# Morph Context Research", "Mode:", "Question:", "## Collection Steps", "## Direct Answer", "## Mechanism / Current Flow", "## Relevant Files And Symbols", "## Evidence", "## Risks / Unknowns", "## Recommended Next Reads", "## Fallback Notes"]
-		: ["# Morph Context Research", "Mode:", "Question:", "## Collection Steps", "## Direct Answer", "## Relevant Files And Symbols", "## Risks / Unknowns"];
+	if (expanded) {
+		return lines.join("\n").trim();
+	}
+	const keepSections = ["# Morph Context Research", "Mode:", "Question:", "## Collection Steps", "## Direct Answer", "## Relevant Files And Symbols", "## Risks / Unknowns"];
 	const hasStructuredSections = lines.some((line) => line.startsWith("#") || line.startsWith("Mode:") || line.startsWith("Question:"));
 	if (!hasStructuredSections) {
-		return lines.slice(0, expanded ? 80 : 8).join("\n").trim();
+		return lines.slice(0, 8).join("\n").trim();
 	}
-	const maxLines = expanded ? 80 : 18;
+	const maxLines = 18;
 	const rendered = [];
 	let include = false;
 	let sectionLines = 0;
@@ -325,14 +458,12 @@ function formatResearchPreview(text, expanded) {
 			sectionLines = 0;
 		}
 		if (!include) continue;
-		if (!expanded && line.startsWith("- ") && sectionLines >= 4) continue;
+		if (line.startsWith("- ") && sectionLines >= 4) continue;
 		rendered.push(line);
 		sectionLines += 1;
 		if (rendered.length >= maxLines) break;
 	}
-	if (expanded) {
-		rendered.push(lines.length > rendered.length ? `... preview truncated; ${FULL_OUTPUT_NOTICE}` : FULL_OUTPUT_NOTICE);
-	} else if (lines.length > rendered.length) {
+	if (lines.length > rendered.length) {
 		rendered.push("... press Ctrl+O to expand full research brief");
 	} else {
 		rendered.push("press Ctrl+O to expand full research brief");
@@ -376,6 +507,7 @@ export function buildMorphContextResearchTool(config, clients) {
 		promptGuidelines: [
 			"Do not wait for the user to name morph_context_research; choose it automatically for broad research, audits, architecture questions, debugging investigations, and planning.",
 			"Use morph_context_research before reading many files for audits, architecture questions, debugging investigations, and planning.",
+			"Do NOT use morph_context_research when the question requires external/internet knowledge (third-party APIs, libraries not in the codebase, services, pricing, documentation). Use web search instead.",
 			"The mode parameter is optional; omit it unless you specifically need mode=\"brief\", mode=\"evidence\", or mode=\"deep\".",
 			"mode=\"brief\" returns a compact brief; mode=\"evidence\" includes bounded raw code excerpts; mode=\"deep\" includes larger bounded excerpts for comprehensive investigations.",
 			"Never pass values like detailed, full, or default; if you need more detail, use mode=\"deep\".",
@@ -401,7 +533,7 @@ export function buildMorphContextResearchTool(config, clients) {
 		renderResult(result, options, theme) {
 			return renderContextResearchResult(result, options, theme);
 		},
-		async execute(_toolCallId, params, _signal, onUpdate, ctx) {
+		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			ctx = { ...(ctx || {}), cwd: ctx?.cwd || process.cwd() };
 			const options = normalizeParams(params, config);
 			if (!options.question) return errorResult("morph_context_research requires a non-empty question.", { provider: "morph", mode: "invalid", contextCount: 0, steps: ["Validation failed: question is required"] });
@@ -412,14 +544,14 @@ export function buildMorphContextResearchTool(config, clients) {
 			}
 
 			options.cwd = ctx.cwd;
-			let contexts = [];
+			let contexts: ResearchContext[] = [];
 			let mode = "local-fallback";
-			let fallbackReason = null;
-			const steps = [];
-			let apiKey = null;
+			let fallbackReason: string | null = null;
+			const steps: string[] = [];
+			let apiKey: string | null = null;
 			try {
 				steps.push(`Collecting remote ${options.scope === "local" ? "workspace" : "GitHub"} research evidence`);
-				const collected = await collectWarpGrepContexts(config, clients, options, ctx, onUpdate);
+				const collected = await collectWarpGrepContexts(config, clients, options, ctx, onUpdate, signal);
 				apiKey = collected.apiKey;
 				contexts = normalizeContexts(collected.contexts, options);
 				if (contexts.length > 0) {
@@ -429,22 +561,36 @@ export function buildMorphContextResearchTool(config, clients) {
 					fallbackReason = collected.reason || "No usable remote research contexts were returned";
 					steps.push(fallbackReason);
 				}
-			} catch (error) {
+			} catch (error: any) {
+				if (signal?.aborted) throw signal.reason || new Error("aborted");
 				fallbackReason = error?.allKeysBlocked ? getBlockedApiKeyMessage("Morph Context Research") : error?.message || String(error);
 				steps.push(`Remote research collection failed: ${fallbackReason}`);
 			}
 
 			const minimumContextCount = getMinimumUsefulContextCount(options);
+			const useSemble = config.sembleEnabled !== false;
+
+			// When WarpGrep failed or returned insufficient contexts, try Semble as primary local fallback
+			if (contexts.length === 0 && options.scope === "local" && useSemble && await hasSembleAvailable(ctx.cwd)) {
+				steps.push("WarpGrep unavailable; collecting evidence with Semble semantic search");
+				const semble = await collectSembleContexts(options, ctx, signal);
+				contexts = normalizeContexts(semble.contexts, options);
+				if (contexts.length > 0) {
+					mode = "semble-fallback";
+					steps.push(`Semble returned ${contexts.length} usable context(s)`);
+				}
+			}
+
 			if (contexts.length > 0 && contexts.length < minimumContextCount && options.scope === "local") {
-				steps.push(`Only ${contexts.length}/${minimumContextCount} useful context(s) collected; enriching with local rg evidence`);
-				const local = await collectLocalContexts({ ...options, maxContexts: Math.max(options.maxContexts, minimumContextCount + 4) }, ctx);
+				steps.push(`Only ${contexts.length}/${minimumContextCount} useful context(s) collected; enriching with local evidence`);
+				const local = await collectLocalContexts({ ...options, maxContexts: Math.max(options.maxContexts, minimumContextCount + 4) }, ctx, signal, useSemble);
 				contexts = mergeContexts(contexts, local.contexts, options);
 				steps.push(`Enriched research evidence to ${contexts.length} usable context(s)`);
 			}
 
 			if (contexts.length === 0 && options.scope === "local") {
 				steps.push("Collecting local fallback evidence with rg");
-				const local = await collectLocalContexts(options, ctx);
+				const local = await collectLocalContexts(options, ctx, signal, false);
 				contexts = normalizeContexts(local.contexts, options);
 				fallbackReason = fallbackReason || local.reason;
 				mode = "local-fallback";
@@ -459,13 +605,20 @@ export function buildMorphContextResearchTool(config, clients) {
 			}
 
 			steps.push("Distilling collected evidence into a structured research brief");
-			const distillationResult = await distillContextResearchWithFastModel(config, clients, {
-				question: options.question,
-				mode: options.mode,
-				contexts,
-				maxInputChars: options.maxInputChars,
-				maxOutputChars: options.maxOutputChars,
-			});
+			const distillationTimeoutMs = (config.fastModel?.timeoutMs || 30000) * 2;
+			const distillationResult = await Promise.race([
+				distillContextResearchWithFastModel(config, clients, {
+					question: options.question,
+					mode: options.mode,
+					contexts,
+					maxInputChars: options.maxInputChars,
+					maxOutputChars: options.maxOutputChars,
+				}),
+				new Promise<null>((resolve) => {
+					const timer = setTimeout(() => resolve(null), distillationTimeoutMs);
+					if (typeof timer.unref === "function") timer.unref();
+				}),
+			]);
 			const distillation = hasUsableDistillation(distillationResult) ? distillationResult : null;
 			if (distillation) {
 				steps.push("Structured research brief produced");

@@ -122,6 +122,11 @@ export function buildMorphFastApplyTool(config, clients) {
                             morphApiUrl: config.baseUrl,
                             generateUdiff: true,
                         });
+                        if (!nextResult.success && /429|rate limit/i.test(nextResult.error || "")) {
+                            const err = new Error(nextResult.error);
+                            err.status = 429;
+                            throw err;
+                        }
                         return nextResult;
                     });
                     result = failover.result;

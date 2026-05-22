@@ -11,8 +11,6 @@ const DEFAULT_COMPACT_TIMEOUT_MS = 60000;
 const DEFAULT_BROWSER_TIMEOUT_MS = 300000;
 const DEFAULT_BROWSER_RECORDING_TIMEOUT_MS = 300000;
 const DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS = 300000;
-const DEFAULT_STATS_DASHBOARD_PORT = 47631;
-const DEFAULT_STATS_RETENTION_DAYS = 30;
 const EXISTING_CODE_MARKER = "// ... existing code ...";
 const MORPH_ROUTING_HINT_HEADER = "Morph plugin routing hints:";
 const READONLY_AGENTS = ["plan", "explore"];
@@ -33,16 +31,13 @@ const LEGACY_MORPH_FASTAPPLY_AGENT_BLOCK_START = "<!-- pi-morphllm-plugin:fastap
 const LEGACY_MORPH_FASTAPPLY_AGENT_BLOCK_END = "<!-- pi-morphllm-plugin:fastapply:end -->";
 const MORPH_AGENT_INSTRUCTION_BLOCK = [
 	MORPH_AGENT_BLOCK_START,
-	"Morph plugin global fallback guidance: automatic tool routing is enabled.",
-	"- Do not wait for the user to name Morph tools. Choose the appropriate Morph tool automatically whenever it matches the task; user prompts like 'edit this', 'search the repo', 'audit this', or 'test this URL' should route to Morph tools without requiring explicit tool names.",
-	"- For audit, bug-hunt, edge-case, risky-behavior, architecture, or planning prompts, call morph_context_research before rg/read/search. Do not start with raw rg for these broad research tasks unless morph_context_research is unavailable or fails.",
-	"- Use morph_context_research for broad local codebase understanding automatically for audits, architecture explanations, debugging investigations, and planning before reading many files manually. Treat it as research, not as the only source for edits.",
-	"- morph_context_research mode selection: use mode=\"brief\" for quick explanations/initial planning; mode=\"evidence\" when the user asks for proof, relevant code, citations, audits, or comparisons; mode=\"deep\" for complex cross-file debugging, migration planning, or cross-system/module comparisons. Omit mode if unsure.",
-	"- Use warpgrep_codebase_search for quick local codebase discovery automatically when a full research brief is unnecessary; fall back to bash with rg and then read matching files if it fails.",
-	"- Use warpgrep_github_search automatically for public GitHub source questions; fall back to GitHub search/file tools or web search if it fails.",
-	"- Use morph_fastapply for non-trivial existing-file edits automatically after reading the file and preparing marker-wrapped anchor snippets with // ... existing code .... Use native edit only for tiny exact one-block replacements, and native write only for brand new files.",
-	"- Use morph_browser_test_url for direct URL or visible UI flow testing, and morph_preview_test_pr for PR preview validation with GitHub context.",
-	"- Use Morph compaction for long session context reduction. Always read target files before modifying them; never edit code from context research alone.",
+	"Morph plugin tool routing: choose Morph tools automatically when they match the task.",
+	"- morph_context_research: use for audits, architecture, debugging, planning before reading many files. Modes: brief (default), evidence (proof/citations), deep (cross-file/migration). Do NOT use when the question needs external/internet knowledge — use web search instead.",
+	"- warpgrep_codebase_search: use for quick local discovery. Fallback: semble → rg.",
+	"- warpgrep_github_search: use for public GitHub source questions. Fallback: GitHub MCP tools → web search.",
+	"- morph_fastapply: use for non-trivial existing-file edits after reading the file. Native edit for tiny replacements, native write for new files.",
+	"- morph_browser_test_url / morph_preview_test_pr: use for URL testing and PR preview validation.",
+	"- Always read target files before editing. Never edit from context research output alone.",
 	MORPH_AGENT_BLOCK_END,
 ].join("\n");
 
@@ -175,6 +170,7 @@ function buildDefaultJsonConfig(): any {
 		contextResearchMaxContexts: 12,
 		contextResearchMaxInputChars: 80000,
 		contextResearchMaxOutputChars: 6000,
+		sembleEnabled: true,
 		browserUrlEnabled: true,
 		autoCompactEnabled: true,
 		previewPrEnabled: true,
@@ -184,15 +180,6 @@ function buildDefaultJsonConfig(): any {
 			codebaseSearchMode: "force",
 			githubSearchMode: "force",
 			fallbackToNativeTools: true,
-		},
-		statsDashboard: {
-			enabled: false,
-			host: "127.0.0.1",
-			port: DEFAULT_STATS_DASHBOARD_PORT,
-			token: "",
-			autoOpen: true,
-			storagePath: "~/.pi/agent/morph-stats.jsonl",
-			retentionDays: DEFAULT_STATS_RETENTION_DAYS,
 		},
 		fastModel: {
 			enabled: true,
@@ -258,10 +245,6 @@ export function saveMorphConfig(configPatch: any, cwd = process.cwd()) {
 			...(current.routing || {}),
 			...(configPatch.routing || {}),
 		},
-		statsDashboard: {
-			...(current.statsDashboard || {}),
-			...(configPatch.statsDashboard || {}),
-		},
 		fastModel: {
 			...(current.fastModel || {}),
 			...(configPatch.fastModel || {}),
@@ -281,7 +264,6 @@ export function getMorphConfig(cwd = process.cwd()) {
 	);
 
 	const routing = json.routing || {};
-	const statsDashboard = json.statsDashboard || {};
 	const fastModel = json.fastModel || {};
 	const singleApiKey = json.apiKey;
 	const useMultipleApiKeys =
@@ -342,6 +324,7 @@ export function getMorphConfig(cwd = process.cwd()) {
 		contextResearchMaxContexts: Math.min(40, Math.max(1, parseNumberValue(json.contextResearchMaxContexts, 12))),
 		contextResearchMaxInputChars: Math.min(250000, Math.max(1000, parseNumberValue(json.contextResearchMaxInputChars, 80000))),
 		contextResearchMaxOutputChars: Math.min(50000, Math.max(1000, parseNumberValue(json.contextResearchMaxOutputChars, 6000))),
+		sembleEnabled: parseBoolValue(json.sembleEnabled, true),
 		browserUrlEnabled: parseBoolValue(json.browserUrlEnabled, true),
 		autoCompactEnabled: parseBoolValue(json.autoCompactEnabled, true),
 		previewPrEnabled: parseBoolValue(json.previewPrEnabled, true),
@@ -365,26 +348,6 @@ export function getMorphConfig(cwd = process.cwd()) {
 			fallbackToNativeTools: parseBoolValue(
 				routing.fallbackToNativeTools,
 				true,
-			),
-		},
-		statsDashboard: {
-			enabled: parseBoolValue(statsDashboard.enabled, false),
-			host:
-				typeof statsDashboard.host === "string" && statsDashboard.host.trim().length > 0
-					? statsDashboard.host.trim()
-					: "127.0.0.1",
-			port: parseNumberValue(statsDashboard.port, DEFAULT_STATS_DASHBOARD_PORT),
-			token:
-				typeof statsDashboard.token === "string" ? statsDashboard.token.trim() : "",
-			autoOpen: parseBoolValue(statsDashboard.autoOpen, true),
-			storagePath: resolveConfigRelativePath(
-				fileConfig.path,
-				statsDashboard.storagePath || "~/.pi/agent/morph-stats.jsonl",
-				cwd,
-			),
-			retentionDays: parseNumberValue(
-				statsDashboard.retentionDays,
-				DEFAULT_STATS_RETENTION_DAYS,
 			),
 		},
 		fastModel: {
@@ -467,9 +430,7 @@ export {
 	DEFAULT_BROWSER_TIMEOUT_MS,
 	DEFAULT_BROWSER_RECORDING_TIMEOUT_MS,
 	DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS,
-	DEFAULT_STATS_DASHBOARD_PORT,
 	getDefaultProfileRegistryPath,
-	DEFAULT_STATS_RETENTION_DAYS,
 	EXISTING_CODE_MARKER,
 	MORPH_ROUTING_HINT_HEADER,
 	READONLY_AGENTS,

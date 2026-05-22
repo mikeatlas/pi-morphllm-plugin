@@ -38,7 +38,6 @@ Target modules:
 extensions/morph/result.js
 extensions/morph/paths.js
 extensions/morph/clients.js
-extensions/morph/sound.js
 ```
 
 Scope:
@@ -71,7 +70,6 @@ extensions/morph/compact/proactive.js
 extensions/morph/compact/session.js
 extensions/morph/runtime/status.js
 extensions/morph/runtime/selftest.js
-extensions/morph/runtime/stats-dashboard.js
 ```
 
 Scope:
@@ -131,7 +129,6 @@ extensions/morph/paths.ts
 extensions/morph/compact/budget.ts
 extensions/morph/autotest.ts
 extensions/morph/profiles.ts
-extensions/morph/stats.ts
 ```
 
 Type boundaries:

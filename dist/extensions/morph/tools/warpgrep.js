@@ -26,7 +26,7 @@ export function buildWarpGrepTool(config, clients) {
         promptGuidelines: [
             "Do not wait for the user to name warpgrep_codebase_search; choose it automatically for quick local codebase discovery questions.",
             "Use warpgrep_codebase_search for exploratory questions about how the current codebase works.",
-            "If warpgrep_codebase_search fails or is unavailable, fall back to bash with rg and then read matching files.",
+            "If warpgrep_codebase_search fails or is unavailable, fall back to semble search if available, then bash with rg and read matching files.",
         ],
         parameters: Type.Object({
             search_term: Type.String({
@@ -96,7 +96,7 @@ export function buildWarpGrepGithubTool(config, clients) {
         promptSnippet: "Public GitHub source search using Morph WarpGrep.",
         promptGuidelines: [
             "Use warpgrep_github_search for public GitHub source questions about external libraries or SDKs.",
-            "If warpgrep_github_search fails or is unavailable, fall back to GitHub search/file tools or web search.",
+            "If warpgrep_github_search fails or is unavailable, fall back to GitHub MCP tools if available, then GitHub search/file tools or web search.",
         ],
         parameters: Type.Object({
             search_term: Type.String({

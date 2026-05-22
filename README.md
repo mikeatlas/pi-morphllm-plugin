@@ -233,12 +233,10 @@ Example config:
     "githubSearchMode": "force",
     "fallbackToNativeTools": true
   },
-  "statsDashboard": {
     "enabled": false,
     "host": "127.0.0.1",
     "port": 47631,
     "token": "",
-    "storagePath": "~/.pi/agent/morph-stats.jsonl",
     "retentionDays": 30
   },
   "fastModel": {
@@ -370,12 +368,6 @@ Runtime config lives inside `morph.json`:
 | `fastModel.smartContinuationEnabled` | `true` | Lets Fast Model create a bounded follow-up prompt from compact summary and recent messages after auto-compact. |
 | `fastModel.smartContinuationMaxChars` | `600` | Maximum length of the generated continuation prompt. |
 | `fastModel.repairSuggestionsEnabled` | `true` | Adds Fast Model repair hints to selected tool failures such as `morph_fastapply` anchor errors. |
-| `statsDashboard.enabled` | `false` | Auto-runs the Morph stats dashboard server and registers `/morph_stats`. |
-| `statsDashboard.host` | `127.0.0.1` | Bind host or IP for the dashboard server. |
-| `statsDashboard.port` | `47631` | Dashboard server port. |
-| `statsDashboard.token` | auto-generated | Stable dashboard access token sent via query string; persisted on first enabled load when empty. |
-| `statsDashboard.storagePath` | `~/.pi/agent/morph-stats.jsonl` | JSONL event log path for Morph stats. |
-| `statsDashboard.retentionDays` | `30` | Retention window for stats events, with automatic deletion of older entries. |
 
 Invalid routing mode strings automatically fall back to safe defaults:
 
@@ -392,7 +384,6 @@ Invalid routing mode strings automatically fall back to safe defaults:
 - `/morph_selftest` runs end-to-end checks for the API probe, FastApply, local WarpGrep, GitHub WarpGrep, compact, and reports Preview PR readiness or missing setup.
 - `/morph_test_keys` tests every configured API key, clears keys that now pass, and keeps auth-failed keys quarantined for the configured cooldown window.
 - `/morph_autotest` starts interactive URL-first autotest intake by default, or accepts a JSON context payload and returns an executable subflow-based autotest plan plus markdown report.
-- `/morph_stats` appears only when `statsDashboard.enabled` is `true`, and prints the dashboard URL, bind host, port, storage path, quick usage summary, and SSH port-forward hint for localhost binds.
 - `/morph_compact` is explicit and Morph-only: the manual command requires Morph compaction and reports a clear warning when compaction cannot run.
 
 ### Profile command
@@ -451,13 +442,9 @@ Use `/morph_test_keys` after rotating credentials, recovering a previously inval
 
 ## Stats Dashboard
 
-When `statsDashboard.enabled` is turned on, Pi Morph auto-runs a local web dashboard at extension load time. The dashboard is built for both local and SSH workflows:
 
 - Access uses a stable query-string token such as `http://127.0.0.1:47631/?token=...`
-- When `statsDashboard.token` is empty, the plugin generates one once and saves it back into your active config file
-- `/morph_stats` can auto-open the dashboard in your browser when `statsDashboard.autoOpen` is `true` (default)
 - Storage uses JSONL so each Morph activity appends a lightweight event record
-- Events older than `statsDashboard.retentionDays` are automatically deleted
 - `morph_fastapply` dry runs are intentionally not recorded
 - File activity is grouped by project / repo / folder, then listed per edited file
 - Multiple-key usage is summarized with safe identifiers based on the last 10 characters of each key
@@ -471,7 +458,6 @@ For SSH usage with the default localhost bind:
 ssh -L 47631:127.0.0.1:47631 user@host
 ```
 
-Then run `/morph_stats`. With the default `statsDashboard.autoOpen: true`, the plugin will try to open the dashboard automatically; otherwise open the shown URL manually in your local browser.
 
 ## Tools
 
@@ -760,7 +746,6 @@ This package uses Pi extension hooks rather than command aliases alone.
 - `session_before_compact` runs Morph compaction before Pi falls back to its normal compactor, so automatic compaction stays Morph-first while preserving Pi as the safety net whenever `autoCompactEnabled` is on.
 - Proactive auto compaction is scheduled internally from `message_end`; it no longer relies on injecting an internal slash command into the conversation.
 - When `autoCompactEnabled` is off, `session_before_compact` skips Morph and leaves automatic compaction to Pi.
-- When `statsDashboard.enabled` is on, tool results and Morph compaction activity are also appended to the JSONL stats log.
 - `/morph_compact` uses the same hook-based path and always requires Morph compaction instead of silently falling back to Pi.
 
 ## Development

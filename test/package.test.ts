@@ -116,8 +116,6 @@ test("README documents package-first Pi usage", async () => {
 	assert.match(readme, /Fallback to native tools: true/);
 	assert.match(readme, /not during `pi install`/);
 	assert.match(readme, /\/morph_settings/);
-	assert.match(readme, /statsDashboard\.enabled/);
-	assert.match(readme, /morph-stats\.jsonl/);
 	assert.match(readme, /retentionDays/);
 	assert.match(readme, /last 10 characters of each key/i);
 	assert.match(readme, /## Editing Policy/);

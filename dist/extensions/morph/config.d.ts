@@ -3,8 +3,6 @@ declare const DEFAULT_MORPH_BASE_URL = "https://api.morphllm.com";
 declare const DEFAULT_BROWSER_TIMEOUT_MS = 300000;
 declare const DEFAULT_BROWSER_RECORDING_TIMEOUT_MS = 300000;
 declare const DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS = 300000;
-declare const DEFAULT_STATS_DASHBOARD_PORT = 47631;
-declare const DEFAULT_STATS_RETENTION_DAYS = 30;
 declare const EXISTING_CODE_MARKER = "// ... existing code ...";
 declare const MORPH_ROUTING_HINT_HEADER = "Morph plugin routing hints:";
 declare const READONLY_AGENTS: string[];
@@ -38,6 +36,7 @@ export declare function getMorphConfig(cwd?: string): {
     contextResearchMaxContexts: number;
     contextResearchMaxInputChars: number;
     contextResearchMaxOutputChars: number;
+    sembleEnabled: boolean;
     browserUrlEnabled: boolean;
     autoCompactEnabled: boolean;
     previewPrEnabled: boolean;
@@ -47,15 +46,6 @@ export declare function getMorphConfig(cwd?: string): {
         codebaseSearchMode: any;
         githubSearchMode: any;
         fallbackToNativeTools: boolean;
-    };
-    statsDashboard: {
-        enabled: boolean;
-        host: any;
-        port: any;
-        token: any;
-        autoOpen: boolean;
-        storagePath: any;
-        retentionDays: any;
     };
     fastModel: {
         enabled: boolean;
@@ -90,4 +80,4 @@ export declare function getMorphConfig(cwd?: string): {
     browserRecordingTimeoutMs: any;
     previewBrowserTimeoutMs: any;
 };
-export { DEFAULT_MORPH_BASE_URL, DEFAULT_BROWSER_TIMEOUT_MS, DEFAULT_BROWSER_RECORDING_TIMEOUT_MS, DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS, DEFAULT_STATS_DASHBOARD_PORT, getDefaultProfileRegistryPath, DEFAULT_STATS_RETENTION_DAYS, EXISTING_CODE_MARKER, MORPH_ROUTING_HINT_HEADER, READONLY_AGENTS, MORPH_AGENT_BLOCK_END, MORPH_AGENT_BLOCK_START, MORPH_AGENT_INSTRUCTION_BLOCK, };
+export { DEFAULT_MORPH_BASE_URL, DEFAULT_BROWSER_TIMEOUT_MS, DEFAULT_BROWSER_RECORDING_TIMEOUT_MS, DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS, getDefaultProfileRegistryPath, EXISTING_CODE_MARKER, MORPH_ROUTING_HINT_HEADER, READONLY_AGENTS, MORPH_AGENT_BLOCK_END, MORPH_AGENT_BLOCK_START, MORPH_AGENT_INSTRUCTION_BLOCK, };

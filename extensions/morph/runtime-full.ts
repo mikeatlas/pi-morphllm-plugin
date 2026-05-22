@@ -9,16 +9,6 @@ import { buildMorphContextResearchTool } from "./tools/context-research.js";
 import { buildMorphGlancePrTool } from "./tools/preview-pr.js";
 import { buildWarpGrepGithubTool, buildWarpGrepTool } from "./tools/warpgrep.js";
 import {
-	appendStatsEvent,
-	buildStableStatsToken,
-	buildStatsDashboardConfig,
-	buildStatsEvent,
-	cleanupExpiredStats,
-	createStatsDashboardServer,
-	readStatsEvents,
-	summarizeStats,
-} from "./stats.js";
-import {
 	DEFAULT_MORPH_BASE_URL,
 	EXISTING_CODE_MARKER,
 	ensureGlobalMorphAgentInstruction,
@@ -170,30 +160,6 @@ function buildClientUnavailableError(clients, fallbackHint) {
 	return `MORPH_API_KEY not configured.${fallbackHint ? ` Fallback: ${fallbackHint}` : ""}`;
 }
 
-async function probeExistingStatsDashboard(statsConfig) {
-	const baseUrl = `http://${statsConfig.host}:${statsConfig.port}`;
-	const snapshotUrl = `${baseUrl}/snapshot?token=${encodeURIComponent(statsConfig.token)}`;
-	try {
-		const response = await fetch(snapshotUrl, {
-			headers: { Accept: "application/json" },
-		});
-		if (!response.ok) {
-			return null;
-		}
-		const payload = await response.json();
-		if (!payload || typeof payload !== "object" || !payload.summary || !payload.options) {
-			return null;
-		}
-		return {
-			server: null,
-			url: `${baseUrl}/?token=${encodeURIComponent(statsConfig.token)}`,
-			close: async () => {},
-			external: true,
-		};
-	} catch {
-		return null;
-	}
-}
 
 function ensureGlobalMorphAgentInstructionSafely() {
 	try {
@@ -923,18 +889,14 @@ export async function registerMorphExtension(pi) {
 	const runtimeConfig = runningInSubagentChild
 		? { ...config, autoCompactEnabled: false }
 		: config;
-	const statsEnabled = !runningInSubagentChild && runtimeConfig.statsDashboard?.enabled === true;
-	if (statsEnabled && !runtimeConfig.statsDashboard.token) {
-		saveMorphConfig(
-			{ statsDashboard: { token: buildStableStatsToken() } },
-			process.cwd(),
-		);
-		config = getMorphConfig(process.cwd());
-	}
 	if (!runningInSubagentChild) {
 		ensureGlobalMorphAgentInstructionSafely();
 	}
 	const clients = await createClients(runtimeConfig);
+	if (runningInSubagentChild) {
+		registerMorphTools(pi, config, clients);
+		return;
+	}
 	const autoCompactStates = new Map();
 	const getRuntimeStatus = () => {
 		let proactiveAutoCompact = "inactive";
@@ -962,18 +924,6 @@ export async function registerMorphExtension(pi) {
 		}
 		return { proactiveAutoCompact, proactiveAutoCompactDetails };
 	};
-	const statsConfig = buildStatsDashboardConfig({
-		...(runtimeConfig.statsDashboard || {}),
-		getRuntimeStatus,
-	});
-	let statsServer = null;
-	let statsServerError = null;
-	let activeSessionCount = 0;
-	let statsServerStarting = null;
-
-	// State machine: stopped | starting | running | external | dead
-	let statsServerState = "stopped";
-	const STATS_RESTART_DELAY_MS = 200; // Delay to avoid TIME_WAIT
 
 	const setMorphFooterStatus = (ctx) => {
 		if (!ctx?.hasUI) return;
@@ -983,141 +933,8 @@ export async function registerMorphExtension(pi) {
 			formatFooterStatus(runtimeConfig, getRuntimeStatus().proactiveAutoCompact),
 		);
 	};
-	const setStatsServerError = (error) => {
-		const detail = error instanceof Error ? error.message : String(error);
-		statsServerError = `Morph stats dashboard failed: ${detail}`;
-	};
+	let activeSessionCount = 0;
 
-	if (runningInSubagentChild) {
-		registerMorphTools(pi, runtimeConfig, clients);
-		return;
-	}
-
-	// Internal: create new server instance
-	const createStatsServer = async () => {
-		const server = await createStatsDashboardServer(statsConfig);
-		statsServerState = "running";
-		return server;
-	};
-
-	// Internal: mark as external (port already in use by another process)
-	const markStatsServerExternal = () => {
-		statsServer = {
-			url: `http://${statsConfig.host}:${statsConfig.port}/?token=${encodeURIComponent(statsConfig.token)}`,
-			external: true,
-		};
-		statsServerError = null;
-		statsServerState = "external";
-		return statsServer;
-	};
-
-	// Start server if not running (for initial auto-startup, non-blocking)
-	const ensureStatsServerStarted = async () => {
-		if (!statsEnabled) {
-			return null;
-		}
-		// Already running or has pending start - wait for it
-		if (statsServer || statsServerStarting) {
-			if (statsServerStarting) {
-				return statsServerStarting;
-			}
-			return statsServer;
-		}
-		if (statsServerStarting) {
-			return statsServerStarting;
-		}
-
-		// Acquire mutex lock
-		statsServerState = "starting";
-		statsServerStarting = (async () => {
-			try {
-				statsServer = await createStatsServer();
-				return statsServer;
-			} catch (error) {
-				const detail = error instanceof Error ? error.message : String(error);
-				if (detail.includes("EADDRINUSE")) {
-					// Port busy = another instance running, attach to it
-					return markStatsServerExternal();
-				}
-				statsServerState = "dead";
-				setStatsServerError(error);
-				return null;
-			} finally {
-				statsServerStarting = null;
-			}
-		})();
-
-		return statsServerStarting;
-	};
-
-	// Restart server - close existing and start fresh (for /morph_stats command)
-	const restartStatsServer = async () => {
-		if (!statsEnabled) {
-			return null;
-		}
-		// Wait for any in-progress start to complete first (acquire mutex)
-		if (statsServerStarting) {
-			await statsServerStarting;
-		}
-		// Close existing server if we own it
-		if (statsServer && !statsServer.external) {
-			await statsServer.close().catch(() => {});
-		}
-		// Reset state
-		statsServer = null;
-		statsServerError = null;
-		statsServerState = "starting";
-		statsServerStarting = null;
-
-		// Small delay to allow port to be released (TIME_WAIT)
-		await new Promise((resolve) => setTimeout(resolve, STATS_RESTART_DELAY_MS));
-
-		// Acquire mutex and start fresh
-		statsServerStarting = (async () => {
-			try {
-				statsServer = await createStatsServer();
-				return statsServer;
-			} catch (error) {
-				const detail = error instanceof Error ? error.message : String(error);
-				if (detail.includes("EADDRINUSE")) {
-					// Port busy after restart = another instance running, attach to it
-					return markStatsServerExternal();
-				}
-				statsServerState = "dead";
-				setStatsServerError(error);
-				return null;
-			} finally {
-				statsServerStarting = null;
-			}
-		})();
-
-		return statsServerStarting;
-	};
-
-	// Get current stats server status (for debugging)
-	const getStatsServerStatus = () => {
-		return {
-			state: statsServerState,
-			url: statsServer?.url || null,
-			isExternal: statsServer?.external || false,
-			isStarting: !!statsServerStarting,
-			error: statsServerError,
-		};
-	};
-
-	if (statsEnabled) {
-		// Run cleanup non-blocking in background
-		cleanupExpiredStats(statsConfig.storagePath, statsConfig.retentionDays).catch(
-			(error) => {
-				// Silently log - don't show error for background cleanup
-				console.error("[Morph] Stats cleanup error:", error.message);
-			},
-		);
-		// Start stats server non-blocking
-		ensureStatsServerStarted().catch((error) => {
-			setStatsServerError(error);
-		});
-	}
 	const forceMorphCompactRef = { value: false };
 	const strictMorphCompactRef = { value: false };
 	const morphCompactHandler = createMorphCompactHandler(
@@ -1131,20 +948,11 @@ export async function registerMorphExtension(pi) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		activeSessionCount += 1;
-		if (statsEnabled && !statsServer) {
-			// Start stats server non-blocking on session start
-			ensureStatsServerStarted().catch((error) => {
-				setStatsServerError(error);
-			});
-		}
 		autoCompactStates.set(getSessionKey(ctx), createAutoCompactState());
 		if (ctx.hasUI) {
 			setMorphFooterStatus(ctx);
 			if (configFile.created && configFile.path) {
 				safeNotify(ctx, `Created Morph config at ${configFile.path}`, "info");
-			}
-			if (statsServerError) {
-				safeNotify(ctx, statsServerError, "warning");
 			}
 		}
 	});
@@ -1195,25 +1003,6 @@ export async function registerMorphExtension(pi) {
 			provider: "morph",
 			baseUrl: config.baseUrl || DEFAULT_MORPH_BASE_URL,
 		};
-		if (
-			statsEnabled &&
-			!(event.toolName === "morph_fastapply" && mergedDetails.dryRun)
-		) {
-			const eventStatus = event.isError ? "error" : "ok";
-			await appendStatsEvent(
-				statsConfig.storagePath,
-				buildStatsEvent({
-					kind: "tool",
-					tool: event.toolName,
-					status: eventStatus,
-					cwd: ctx?.cwd || process.cwd(),
-					apiKey: resolveStatsApiKey(config, mergedDetails),
-					details: mergedDetails,
-					error: event.isError ? summarizeResultText(event) : undefined,
-				}),
-				statsConfig.retentionDays,
-			);
-		}
 
 		return {
 			details: mergedDetails,
@@ -1340,20 +1129,6 @@ export async function registerMorphExtension(pi) {
 			}
 			setMorphFooterStatus(ctx);
 			if (!result) return;
-			if (statsEnabled) {
-				await appendStatsEvent(
-					statsConfig.storagePath,
-					buildStatsEvent({
-						kind: "compact",
-						tool: "compact",
-						status: "ok",
-						cwd: ctx?.cwd || process.cwd(),
-						apiKey: resolveStatsApiKey(config, result.stats),
-						details: result.stats,
-					}),
-					statsConfig.retentionDays,
-				);
-			}
 			return {
 				compaction: result.compaction,
 			};
@@ -1403,53 +1178,6 @@ export async function registerMorphExtension(pi) {
 		},
 	});
 
-	if (statsEnabled) {
-		pi.registerCommand("morph_stats", {
-			description: "Restart Morph stats server and open dashboard in browser",
-			handler: async (_args, ctx) => {
-				// Use dedicated restart function
-				statsServer = await restartStatsServer();
-
-				const events = await readStatsEvents(statsConfig.storagePath);
-				const summary = summarizeStats(events);
-				const message = statsServer
-					? [
-						"Morph stats dashboard",
-						`- URL: ${statsServer.url}`,
-						`- Host: ${statsConfig.host}`,
-						`- Port: ${statsConfig.port}`,
-						`- Storage: ${statsConfig.storagePath}`,
-						`- Total calls: ${summary.totalCalls}`,
-						`- Edited files: ${summary.totalEditedFiles}`,
-						`- Compact savings chars: ${summary.compactSavingsChars}`,
-						statsConfig.host === "127.0.0.1"
-							? `- SSH: forward with ssh -L ${statsConfig.port}:127.0.0.1:${statsConfig.port} <host>`
-							: `- Network bind: ${statsConfig.host}`,
-					].join("\n")
-					: [
-						"Morph stats dashboard",
-						`- Status: unavailable`,
-						`- Reason: ${statsServerError || "server failed to start"}`,
-						`- Storage: ${statsConfig.storagePath}`,
-						`- Total calls: ${summary.totalCalls}`,
-						`- Edited files: ${summary.totalEditedFiles}`,
-						`- Compact savings chars: ${summary.compactSavingsChars}`,
-					].join("\n");
-				// Always open browser when command is run
-				if (statsServer) {
-					const openResult = await tryOpenUrl(statsServer.url);
-					if (!openResult.ok && ctx.hasUI) {
-						safeNotify(ctx, `Could not auto-open browser: ${openResult.reason}`, "warning");
-					}
-				}
-				if (ctx.hasUI) {
-					safeNotify(ctx, message, "info");
-					return;
-				}
-				return { content: [{ type: "text", text: message }] };
-			},
-		});
-	}
 
 	pi.registerCommand("morph_settings", {
 		description: "Interactively update Morph routing settings",

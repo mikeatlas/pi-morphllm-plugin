@@ -21,7 +21,7 @@ export declare function buildMorphContextResearchTool(config: any, clients: any)
     }>;
     renderCall(args: any, theme: any): Text;
     renderResult(result: any, options: any, theme: any): Text;
-    execute(_toolCallId: any, params: any, _signal: any, onUpdate: any, ctx: any): Promise<{
+    execute(_toolCallId: any, params: any, signal: any, onUpdate: any, ctx: any): Promise<{
         content: {
             type: string;
             text: any;

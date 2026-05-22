@@ -34,7 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 - Removed legacy extension source JavaScript files from `extensions/morph`; source runtime now lives in TypeScript and generated JavaScript is confined to build output.
-- Removed the bundled sound notification system, including sound config fields, `agent_end` sound playback, the sound module, bundled MP3 assets, and README sound documentation.
 - Removed compiled tests and scripts from the npm package surface by compiling validation artifacts to `dist-test` instead of publishable `dist`.
 - Removed the old `morph-glance-pr` skill and legacy Glance terminology from the tracked package surface.
 - Removed the outdated `plans/glance-v2-pr-native.md` planning artifact in favor of the preview-oriented workflow naming.
@@ -48,7 +47,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.9] - 2026-05-04
 
 ### Changed
-- Added an auto-run Morph stats dashboard with token-gated access, JSONL storage, 30-day retention, project-first grouping, and `/morph_stats` registration only when the dashboard is enabled.
 - Improved the dashboard UX with browser auto-open, denser controls, active-state styling, search, filters, sorting, pagination, favicon support, and low-flicker live refresh.
 - Hardened stats storage and dashboard lifecycle for multi-session and multi-process use, including stale-lock recovery, non-blocking startup cleanup, restart after zero active sessions, and reuse of an already-running dashboard when the configured token matches.
 - Optimized live polling by adding a lightweight `/snapshot` JSON endpoint instead of refetching and reparsing the full HTML page during refresh.

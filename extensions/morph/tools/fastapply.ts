@@ -160,6 +160,11 @@ export function buildMorphFastApplyTool(config, clients) {
 								generateUdiff: true,
 							},
 						);
+						if (!nextResult.success && /429|rate limit/i.test(nextResult.error || "")) {
+							const err = new Error(nextResult.error);
+							(err as any).status = 429;
+							throw err;
+						}
 						return nextResult;
 					});
 					result = failover.result;
