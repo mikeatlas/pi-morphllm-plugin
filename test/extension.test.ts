@@ -357,6 +357,66 @@ test("morph_context_research produces structured research brief", { skip: !!exte
 	}
 });
 
+test("morph_context_research enriches sparse debugging research with local rg", { skip: !!extensionModuleLoadError }, async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	const previousClients = globalThis.__PI_MORPH_TEST_CLIENTS__;
+	const previousFetch = globalThis.fetch;
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	await mkdir(path.join(tempCwd, "src", "lib", "usageWorker"), { recursive: true });
+	await mkdir(path.join(tempCwd, "src", "lib"), { recursive: true });
+	await writeFile(path.join(tempCwd, "morph.config.json"), JSON.stringify({ apiKey: "morph-test-key", fastModel: { enabled: true } }), "utf8");
+	await writeFile(path.join(tempCwd, "src", "lib", "usageWorker", "scheduler.ts"), "export class UsageScheduler { async runBatch(reason) { await refreshConnectionUsage('id', { reason }); } start() {} }\n", "utf8");
+	await writeFile(path.join(tempCwd, "src", "lib", "connectionUsageRefresh.ts"), "export async function refreshConnectionUsage(id, options) { return { usageSnapshot: {}, lastCheckedAt: new Date().toISOString(), options }; }\n", "utf8");
+	class FakeWarpGrepClient {
+		constructor() {}
+		execute() {
+			return {
+				async next() {
+					return { value: { success: true, contexts: [{ file: "src/lib/usageWorker/worker.ts", lines: [[1, 4]], content: "import { UsageScheduler } from './scheduler';\nconst scheduler = new UsageScheduler();\nscheduler.runBatch('manual');" }] }, done: true };
+				},
+			};
+		}
+	}
+	globalThis.__PI_MORPH_TEST_CLIENTS__ = { MorphClient: class {}, CompactClient: class {}, WarpGrepClient: FakeWarpGrepClient };
+	globalThis.fetch = (async () => ({
+		ok: true,
+		async json() {
+			return { choices: [{ message: { content: JSON.stringify({
+				directAnswer: "Use scheduler and refresh paths.",
+				mechanism: "Worker delegates to scheduler, which delegates refresh logic.",
+				files: [{ path: "src/lib/usageWorker/scheduler.ts", why: "Owns runBatch." }],
+				evidence: [{ path: "src/lib/usageWorker/scheduler.ts", fact: "Calls refreshConnectionUsage." }],
+				risks: [],
+				recommendedReads: [{ path: "src/lib/connectionUsageRefresh.ts", why: "Owns refresh parsing." }],
+				confidence: 0.9,
+			}) } }] };
+		},
+	})) as any;
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+		const tool = pi.tools.find((item) => item.name === "morph_context_research");
+		assert.ok(tool);
+		const result = await tool.execute("tool-call-id", { question: "Investigate why background usage worker differs from manual refresh parsing" }, null, null, { cwd: tempCwd });
+		assert.match(result.content[0].text, /Only 1\/4 useful context\(s\) collected; enriching with local rg evidence/);
+		assert.match(result.content[0].text, /Enriched research evidence to [23] usable context\(s\)/);
+		assert.match(result.content[0].text, /src\/lib\/usageWorker\/scheduler.ts/);
+	} finally {
+		globalThis.fetch = previousFetch;
+		globalThis.__PI_MORPH_TEST_CLIENTS__ = previousClients;
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
+});
+
 test("morph_context_research downgrades ungrounded distillation", { skip: !!extensionModuleLoadError }, async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));

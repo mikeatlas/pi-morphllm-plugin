@@ -30,9 +30,9 @@ function clampNumber(value, fallback, min, max) {
 }
 function inferModeFromQuestion(question) {
     const normalized = String(question || "").toLowerCase();
-    if (/\b(deep|comprehensive|thorough|complex|migration|migrate|debug|debugging|root cause|cross[- ]?(file|module|system|repo|repository)|compare .*\bwith\b|vs\.?|versus)\b/.test(normalized))
+    if (/\b(deep|comprehensive|thorough|complex|migration|migrate|investigate|debug|debugging|root cause|cross[- ]?(file|module|system|repo|repository)|compare .*\bwith\b|vs\.?|versus)\b/.test(normalized))
         return "deep";
-    if (/\b(evidence|proof|prove|citation|citations|source|sources|snippet|snippets|code|references?|file references?|audit|risky|risks?|bugs?|edge cases?|compare|comparison|mismatch|mismatches)\b/.test(normalized))
+    if (/\b(evidence|proof|prove|citation|citations|source|sources|snippet|snippets|code|references?|file references?|audit|risky|risks?|bugs?|edge cases?|compare|comparison|mismatch|mismatches|divergen(ce|t)|background|worker|manual refresh|stale|missing parsing)\b/.test(normalized))
         return "evidence";
     return "brief";
 }
@@ -113,6 +113,18 @@ function normalizeContextPath(rawFile, options) {
     if (options.scope === "local")
         return toRepoRelativePath(rawFile, options.cwd);
     return rawFile.replace(/^\/+/, "");
+}
+function getMinimumUsefulContextCount(options) {
+    if (options.scope !== "local")
+        return 1;
+    if (options.mode === "deep")
+        return 4;
+    if (options.mode === "evidence")
+        return 3;
+    return /\b(investigate|debug|root cause|worker|background|manual|stale|missing|parsing|divergen)/i.test(options.question) ? 3 : 1;
+}
+function mergeContexts(primary, secondary, options) {
+    return normalizeContexts([...(primary || []), ...(secondary || [])], options);
 }
 function normalizeContexts(contexts, options) {
     const seen = new Set();
@@ -413,7 +425,7 @@ export function buildMorphContextResearchTool(config, clients) {
             const steps = [];
             let apiKey = null;
             try {
-                steps.push(`Collecting remote ${options.scope} research evidence`);
+                steps.push(`Collecting remote ${options.scope === "local" ? "workspace" : "GitHub"} research evidence`);
                 const collected = await collectWarpGrepContexts(config, clients, options, ctx, onUpdate);
                 apiKey = collected.apiKey;
                 contexts = normalizeContexts(collected.contexts, options);
@@ -429,6 +441,13 @@ export function buildMorphContextResearchTool(config, clients) {
             catch (error) {
                 fallbackReason = error?.allKeysBlocked ? getBlockedApiKeyMessage("Morph Context Research") : error?.message || String(error);
                 steps.push(`Remote research collection failed: ${fallbackReason}`);
+            }
+            const minimumContextCount = getMinimumUsefulContextCount(options);
+            if (contexts.length > 0 && contexts.length < minimumContextCount && options.scope === "local") {
+                steps.push(`Only ${contexts.length}/${minimumContextCount} useful context(s) collected; enriching with local rg evidence`);
+                const local = await collectLocalContexts({ ...options, maxContexts: Math.max(options.maxContexts, minimumContextCount + 4) }, ctx);
+                contexts = mergeContexts(contexts, local.contexts, options);
+                steps.push(`Enriched research evidence to ${contexts.length} usable context(s)`);
             }
             if (contexts.length === 0 && options.scope === "local") {
                 steps.push("Collecting local fallback evidence with rg");
