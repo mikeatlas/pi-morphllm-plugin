@@ -13,6 +13,22 @@ function buildClientUnavailableError(clients, fallbackHint) {
     }
     return `MORPH_API_KEY not configured.${fallbackHint ? ` Fallback: ${fallbackHint}` : ""}`;
 }
+function isLikelyTinyExactReplacement(codeEdit) {
+    const trimmed = String(codeEdit || "").trim();
+    if (!trimmed)
+        return false;
+    if (trimmed.includes(EXISTING_CODE_MARKER))
+        return false;
+    const lineCount = trimmed.split("\n").length;
+    return lineCount <= 3 && trimmed.length <= 200;
+}
+function hasPlaceholderLikeMarker(text) {
+    if (!text)
+        return false;
+    if (text.includes(EXISTING_CODE_MARKER))
+        return true;
+    return /\/\/\s*\.\.\.\s*existing\s+code\s*\.\.\./i.test(text);
+}
 export function buildMorphFastApplyTool(config, clients) {
     const description = appendRuntimeNotes(`Edit existing files using partial code snippets with "${EXISTING_CODE_MARKER}" markers. Morph merges your changes into the full file and supports dry-run previews.`, buildToolRuntimeNotes("morph_fastapply", config));
     return {
@@ -21,6 +37,7 @@ export function buildMorphFastApplyTool(config, clients) {
         description,
         promptSnippet: "Fast apply for non-trivial existing-file edits using lazy existing-code markers.",
         promptGuidelines: [
+            "Do not wait for the user to name morph_fastapply; choose it automatically for matching existing-file edit tasks.",
             "Read the target file before choosing between native edit and morph_fastapply.",
             "Use morph_fastapply for non-trivial existing-file edits: files over about 80 lines, block-shape changes, multi-location edits, refactors, or brittle exact replacements.",
             "Use morph_fastapply with // ... existing code ... markers around unchanged regions.",
@@ -56,7 +73,7 @@ export function buildMorphFastApplyTool(config, clients) {
             }
             const normalizedCodeEdit = normalizeCodeEditInput(params.code_edit);
             const absolutePath = resolvePath(ctx, params.target_filepath);
-            const dryRun = Boolean(params.dry_run);
+            const dryRun = params.dry_run === true;
             const buildRepairMessage = async (error, context = {}) => {
                 const suggestion = await suggestToolRepairWithFastModel(config, clients, {
                     toolName: "morph_fastapply",
@@ -84,8 +101,9 @@ export function buildMorphFastApplyTool(config, clients) {
                     return errorResult(await buildRepairMessage(`File not found: ${params.target_filepath}. Use native write for new files.`, { failureKind: "file_not_found" }));
                 }
                 const originalLineCount = originalCode.length === 0 ? 0 : originalCode.split("\n").length;
-                if (originalLineCount > 10 &&
-                    !normalizedCodeEdit.includes(EXISTING_CODE_MARKER)) {
+                if (originalLineCount > 0 &&
+                    !normalizedCodeEdit.includes(EXISTING_CODE_MARKER) &&
+                    !isLikelyTinyExactReplacement(normalizedCodeEdit)) {
                     const smallFileHint = originalLineCount < 100
                         ? ` This file is ${originalLineCount} lines; add precise anchors for morph_fastapply unless the change is a tiny exact one-block replacement.`
                         : "";
@@ -118,9 +136,9 @@ export function buildMorphFastApplyTool(config, clients) {
                 if (!result.success || !result.mergedCode) {
                     return errorResult(await buildRepairMessage(`Morph API failed: ${result.error || "unknown error"}. Next step: read the file, tighten code_edit to exact marker-wrapped anchor snippets, then retry morph_fastapply. If the change is a tiny exact one-block replacement, use native edit instead; use native write only for brand new files.`, { failureKind: "morph_api_failed", originalLineCount, morphError: result.error || "unknown error" }));
                 }
-                if (normalizedCodeEdit.includes(EXISTING_CODE_MARKER) &&
-                    !originalCode.includes(EXISTING_CODE_MARKER) &&
-                    result.mergedCode.includes(EXISTING_CODE_MARKER)) {
+                if (hasPlaceholderLikeMarker(normalizedCodeEdit) &&
+                    !hasPlaceholderLikeMarker(originalCode) &&
+                    hasPlaceholderLikeMarker(result.mergedCode)) {
                     return errorResult(await buildRepairMessage("Morph API produced unsafe output containing placeholder markers. Next step: read the file, reduce code_edit to tighter anchor snippets, and retry; otherwise use native edit for tiny exact replacements.", { failureKind: "unsafe_placeholder_output", originalLineCount }));
                 }
                 if (!dryRun) {

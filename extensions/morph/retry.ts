@@ -15,15 +15,26 @@ export function getBlockedApiKeyMessage(toolLabel) {
 	return `${toolLabel} unavailable: all configured API keys are currently blocked after authentication failures or rate limits. Run /morph_test_keys to re-test invalid keys, or wait for rate-limit cooldowns to expire.`;
 }
 
+function getExhaustedApiKeyMessage(toolLabel, authFailureCount, rateLimitCount) {
+	const parts = [];
+	if (authFailureCount > 0) parts.push(`${authFailureCount} auth failure(s)`);
+	if (rateLimitCount > 0) parts.push(`${rateLimitCount} rate-limit failure(s)`);
+	const detail = parts.length ? ` after ${parts.join(" and ")}` : "";
+	return `${toolLabel} unavailable: no configured API key succeeded${detail}. Invalid/rate-limited keys were blocked automatically. Run /morph_test_keys to refresh key status or add a valid Morph API key.`;
+}
+
 export async function withApiKeyFailover(config, clients, clientName, options, operation) {
 	const preferredApiKey = options?.preferredApiKey || null;
 	const orderedApiKeys = buildOrderedApiKeys(config, preferredApiKey);
+	const maxAttempts = Number.isFinite(options?.maxAttempts) ? Math.max(1, Math.floor(options.maxAttempts)) : orderedApiKeys.length;
+	const stopOnAuthError = options?.stopOnAuthError === true;
+	const stopOnRateLimit = options?.stopOnRateLimit === true;
 	const attempted = [];
 	let lastError = null;
 	let authFailureCount = 0;
 	let rateLimitCount = 0;
 
-	for (const apiKey of orderedApiKeys) {
+	for (const apiKey of orderedApiKeys.slice(0, maxAttempts)) {
 		const selected = clients?.[clientName]?.withSelectedApiKey?.(apiKey);
 		const client = selected?.client || null;
 		if (!client) continue;
@@ -48,6 +59,7 @@ export async function withApiKeyFailover(config, clients, clientName, options, o
 					apiKeyFile: config.apiKeyFile,
 					invalidApiKeyFile: config.invalidApiKeyFile,
 				});
+				if (stopOnAuthError) break;
 				continue;
 			}
 			if (isRateLimitError(error)) {
@@ -56,6 +68,7 @@ export async function withApiKeyFailover(config, clients, clientName, options, o
 					statePath: config.apiKeyStatePath,
 					cooldownMs: config.rateLimitCooldownMs,
 				});
+				if (stopOnRateLimit) break;
 				continue;
 			}
 			throw error;
@@ -63,9 +76,11 @@ export async function withApiKeyFailover(config, clients, clientName, options, o
 	}
 
 	if (lastError && (authFailureCount > 0 || rateLimitCount > 0)) {
-		const exhaustedError = new Error(lastError.message || getBlockedApiKeyMessage(options?.toolLabel || clientName));
+		const exhaustedError = new Error(getExhaustedApiKeyMessage(options?.toolLabel || clientName, authFailureCount, rateLimitCount));
 		(exhaustedError as any).allKeysBlocked = true;
 		(exhaustedError as any).attemptedApiKeys = attempted;
+		(exhaustedError as any).authFailureCount = authFailureCount;
+		(exhaustedError as any).rateLimitCount = rateLimitCount;
 		throw exhaustedError;
 	}
 

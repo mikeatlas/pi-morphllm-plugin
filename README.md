@@ -41,6 +41,7 @@ If you only need a one-off note about Morph or a manual prompt pattern, this pac
 ## Features
 
 - `morph_fastapply` for Fast Apply style file merging with dry-run preview
+- `morph_context_research` for WarpGrep collection plus Fast Model research briefs
 - `warpgrep_codebase_search` for local exploratory code search
 - `warpgrep_github_search` for public GitHub source lookup
 - `morph_browser_test_url` for generic URL testing with Morph browser automation
@@ -57,9 +58,10 @@ This section is written for Pi, Codex-style coding agents, and humans who want p
 
 ### What the plugin adds
 
-This plugin adds six practical Morph capabilities to Pi:
+This plugin adds seven practical Morph capabilities to Pi:
 
 - existing-file editing through `morph_fastapply`
+- distilled context research through `morph_context_research`
 - local codebase exploration through `warpgrep_codebase_search`
 - public GitHub source exploration through `warpgrep_github_search`
 - browser automation for direct URLs through `morph_browser_test_url`
@@ -71,7 +73,9 @@ This plugin adds six practical Morph capabilities to Pi:
 - Existing file, non-trivial edit -> `morph_fastapply`
 - Existing file, tiny exact one-block replacement -> native `edit`
 - Brand new file -> native `write`
+- Broad audit/explanation/planning before reading many files -> `morph_context_research`
 - Local codebase question -> `warpgrep_codebase_search`
+- Quick local codebase location question -> `warpgrep_codebase_search`
 - Public GitHub source question -> `warpgrep_github_search`
 - Direct URL or visible UI flow -> `morph_browser_test_url`
 - PR preview with GitHub context -> `morph_preview_test_pr`
@@ -100,9 +104,13 @@ When using `morph_fastapply`:
 - use `dry_run: true` first for risky merges or large files
 - tighten anchors once if anchor quality is weak, then fall back to native `edit` only for tiny exact replacements or `write` for new files
 
-### Codebase search guidance
+### Context research guidance
 
-Use `warpgrep_codebase_search` for exploratory local questions such as:
+Use `morph_context_research` for broad questions where the agent would otherwise read many files, such as audits, architecture explanations, debugging investigations, and planning. It collects contexts with WarpGrep, distills them with Fast Model when enabled, and falls back to local `rg` evidence when Morph keys are blocked, invalid, or rate-limited.
+
+The output is a compact brief with direct answer, mechanism, relevant files, evidence, risks, recommended next reads, and explicit fallback notes. `context-research` means WarpGrep collection plus Fast Model distillation succeeded; `local-fallback` means Morph collection or distillation was unavailable and the tool returned lower-confidence local evidence. For edits, still read target files before modifying them.
+
+Use `warpgrep_codebase_search` for quicker exploratory local questions such as:
 
 - where a feature lives
 - how routing works
@@ -281,9 +289,15 @@ Example `morph.env`:
 
 ```txt
 sk-key-1
-sk-key-2
-sk-key-3
+owner@example.com|sk-key-2
+team|label|sk-key-3
 ```
+
+Supported key-file line formats:
+
+- `api-key` - plain key
+- `email|api-key` - owner metadata plus key
+- `name|label|api-key` - two metadata columns plus key
 
 Supported strategies:
 
@@ -292,13 +306,13 @@ Supported strategies:
 
 Invalid-key failover and quarantine:
 
-- Auth failures such as `401`, `403`, `unauthorized`, `forbidden`, or `invalid api key` immediately quarantine the failing key.
-- Quarantined keys are skipped by future client selection until the cooldown expires.
+- Auth failures such as `401`, `403`, `unauthorized`, `forbidden`, or `invalid api key` remove the failing key from `apiKeyFile` and append the original line to `morph-invalid.env`.
+- Invalid keys are not written to `morph-api-keys.json`; that state file is only for temporary rate-limit cooldowns.
 - Same-call failover is built in: when one key fails authentication, Pi Morph retries the same operation with the next usable key in the configured list.
 - Preferred or sticky keys still run first when applicable, then fall through to the remaining keys on auth failure.
 
 The key file parser also ignores blank lines and `#` comments.
-If a line contains pipe-delimited metadata like `name|label|sk-key`, Pi Morph uses the third field as the API key.
+If a line contains pipe-delimited metadata like `email|sk-key`, Pi Morph uses the second field as the API key; with `name|label|sk-key`, it uses the third field.
 
 All runtime settings come from JSON config files only.
 
@@ -309,11 +323,15 @@ Runtime config lives inside `morph.json`:
 | `apiKey` | none | Morph API key, or `multiple` to load keys from `apiKeyFile`. |
 | `apiKeyFile` | `~/.pi/agent/morph.env` | File containing Morph API keys when `apiKey` is `multiple`. |
 | `apiKeyStrategy` | `round-robin` | API key selection strategy for multiple keys: `round-robin` or `random`. |
-| `apiKeyStatePath` | `~/.pi/agent/morph-api-keys.json` | Local state file used to track invalid-key quarantine and cooldown expiry. |
+| `apiKeyStatePath` | `~/.pi/agent/morph-api-keys.json` | Local state file used for temporary rate-limit cooldowns. Invalid auth keys are removed from `apiKeyFile` and archived instead of being tracked here. |
 | `invalidApiKeyCooldownMs` | `1209600000` | Cooldown window in milliseconds before an auth-failed key becomes eligible again; default is 14 days. |
 | `editEnabled` | `true` | Registers `morph_fastapply`. |
 | `warpgrepEnabled` | `true` | Registers `warpgrep_codebase_search`. |
 | `warpgrepGithubEnabled` | `true` | Registers `warpgrep_github_search`. |
+| `contextResearchEnabled` | `true` | Registers `morph_context_research`. |
+| `contextResearchMaxContexts` | `12` | Default maximum contexts collected for a research brief. |
+| `contextResearchMaxInputChars` | `80000` | Default evidence budget sent to Fast Model or local summary. |
+| `contextResearchMaxOutputChars` | `6000` | Default Fast Model distillation output budget. |
 | `browserUrlEnabled` | `true` | Registers `morph_browser_test_url` for generic URL browser testing. |
 | `previewPrEnabled` | `true` | Registers `morph_preview_test_pr` for PR-native preview testing. |
 | `autoCompactEnabled` | `true` | Enables Morph-first automatic compaction. |
@@ -341,7 +359,7 @@ Runtime config lives inside `morph.json`:
 | `browserTimeoutMs` | `300000` | Direct URL browser task completion timeout. |
 | `browserRecordingTimeoutMs` | `300000` | Direct URL recording processing timeout after task completion. |
 | `previewBrowserTimeoutMs` | `300000` | PR preview browser automation and recording timeout. |
-| `fastModel.enabled` | `false` | Enables OpenAI-compatible Morph Fast Model helpers for conservative error classification, smarter auto-compact continuation prompts, and tool repair suggestions. |
+| `fastModel.enabled` | `true` | Enables OpenAI-compatible Morph Fast Model helpers for conservative error classification, smarter auto-compact continuation prompts, context research distillation, and tool repair suggestions. |
 | `fastModel.model` | `morph-dsv4flash` | Fast Model name used by the AI helper calls; can be changed in `morph.json`. |
 | `fastModel.baseUrl` | `https://api.morphllm.com/v1` | Optional OpenAI-compatible Fast Model endpoint override; omit it to use Morph's default. |
 | `fastModel.timeoutMs` | `8000` | Timeout for Fast Model helper calls. |

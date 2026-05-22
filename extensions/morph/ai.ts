@@ -1,3 +1,5 @@
+import { isApiKeyBlocked, isAuthError, isRateLimitError, markApiKeyInvalid, markApiKeyRateLimited } from "./api-keys.js";
+
 const DEFAULT_FAST_MODEL_BASE_URL = "https://api.morphllm.com/v1";
 const DEFAULT_FAST_MODEL = "morph-dsv4flash";
 const DEFAULT_FAST_MODEL_TIMEOUT_MS = 8000;
@@ -43,18 +45,18 @@ function isUsableApiKey(value) {
 	return typeof value === "string" && value.trim() && value.trim().toLowerCase() !== "multiple";
 }
 
-function getSelectedApiKey(config, clients) {
+function getOrderedFastModelApiKeys(config, clients) {
+	const keys = [];
 	const selected = clients?.selectApiKey?.();
-	if (isUsableApiKey(selected)) return selected.trim();
-	if (isUsableApiKey(config.apiKey)) return config.apiKey.trim();
-	return null;
+	if (isUsableApiKey(selected)) keys.push(selected.trim());
+	for (const key of Array.isArray(config.apiKeys) ? config.apiKeys : []) {
+		if (isUsableApiKey(key)) keys.push(key.trim());
+	}
+	if (isUsableApiKey(config.apiKey)) keys.push(config.apiKey.trim());
+	return [...new Set(keys)].filter((key) => !isApiKeyBlocked(key, { statePath: config.apiKeyStatePath }));
 }
 
-async function requestFastModelJSON(config, clients, payload, schema) {
-	const fastModel = resolveFastModelConfig(config);
-	const apiKey = getSelectedApiKey(config, clients);
-	if (!fastModel.enabled || !apiKey) return null;
-
+async function fetchFastModelJSON(fastModel, apiKey, payload, schema) {
 	const controller = new AbortController();
 	const timeout = setTimeout(() => controller.abort(), fastModel.timeoutMs);
 	try {
@@ -79,16 +81,55 @@ async function requestFastModelJSON(config, clients, payload, schema) {
 			}),
 			signal: controller.signal,
 		});
-		if (!response.ok) return null;
+		if (!response.ok) {
+			const error = new Error(`Fast Model request failed with HTTP ${response.status}`);
+			(error as any).status = response.status;
+			(error as any).response = response;
+			throw error;
+		}
 		const data = await response.json();
 		const content = data?.choices?.[0]?.message?.content;
 		if (typeof content !== "string" || !content.trim()) return null;
 		return JSON.parse(content);
-	} catch {
-		return null;
 	} finally {
 		clearTimeout(timeout);
 	}
+}
+
+async function requestFastModelJSON(config, clients, payload, schema) {
+	const fastModel = resolveFastModelConfig(config);
+	if (!fastModel.enabled) return null;
+
+	const runningUnderNodeTest = process.env.npm_lifecycle_event === "test" || process.env.NODE_TEST_CONTEXT;
+	const shouldMutateKeyState = (globalThis.__PI_MORPH_TEST_CLIENTS__ || runningUnderNodeTest) ? config.mutateApiKeyStateInTests === true : true;
+	for (const apiKey of getOrderedFastModelApiKeys(config, clients)) {
+		try {
+			return await fetchFastModelJSON(fastModel, apiKey, payload, schema);
+		} catch (error) {
+			if (isAuthError(error)) {
+				if (shouldMutateKeyState) {
+					markApiKeyInvalid(apiKey, error instanceof Error ? error.message : String(error), {
+						statePath: config.apiKeyStatePath,
+						cooldownMs: config.invalidApiKeyCooldownMs,
+						apiKeyFile: config.apiKeyFile,
+						invalidApiKeyFile: config.invalidApiKeyFile,
+					});
+				}
+				continue;
+			}
+			if (isRateLimitError(error)) {
+				if (shouldMutateKeyState) {
+					markApiKeyRateLimited(apiKey, error, {
+						statePath: config.apiKeyStatePath,
+						cooldownMs: config.rateLimitCooldownMs,
+					});
+				}
+				continue;
+			}
+			return null;
+		}
+	}
+	return null;
 }
 
 export async function classifyAssistantErrorWithFastModel(config, clients, messageText) {
@@ -296,6 +337,116 @@ export function formatToolRepairSuggestion(suggestion) {
 	if (!suggestion) return "";
 	const retryable = suggestion.retryable ? "retryable" : "not retryable";
 	return `\n\nAI repair suggestion (${retryable}, ${suggestion.risk} risk): ${suggestion.message}`;
+}
+
+function normalizeContextResearchItems(items) {
+	return (Array.isArray(items) ? items : [])
+		.slice(0, 40)
+		.map((item) => ({
+			file: String(item?.file || "unknown").slice(0, 300),
+			lines: item?.lines || "*",
+			content: String(item?.content || "").slice(0, 12000),
+		}))
+		.filter((item) => item.content.trim());
+}
+
+export async function distillContextResearchWithFastModel(config, clients, payload: any = {}) {
+	const fastModel = resolveFastModelConfig(config);
+	if (!fastModel.enabled) return null;
+	const question = String(payload.question || "").slice(0, 2000);
+	const mode = String(payload.mode || "brief").slice(0, 40);
+	const maxOutputChars = Number.isFinite(payload.maxOutputChars)
+		? Math.max(1000, Math.floor(payload.maxOutputChars))
+		: 6000;
+	const contexts = normalizeContextResearchItems(payload.contexts);
+	if (!question.trim() || contexts.length === 0) return null;
+
+	const evidencePack = contexts
+		.map((ctx) => `<file path="${ctx.file}" lines="${Array.isArray(ctx.lines) ? ctx.lines.map(([start, end]) => `${start}-${end}`).join(",") : ctx.lines}">\n${ctx.content}\n</file>`)
+		.join("\n\n")
+		.slice(0, Math.max(4000, Number(payload.maxInputChars || 80000)));
+
+	const result = await requestFastModelJSON(
+		config,
+		clients,
+		{
+			messages: [
+				{
+					role: "system",
+					content: [
+						"You distill code research for a coding agent.",
+						"Use only the supplied file contexts. Do not invent files, symbols, or behavior.",
+						"Cite concrete paths in every evidence item. Separate known facts from risks and unknowns.",
+						"Recommend exact files the main agent should read before editing.",
+					].join(" "),
+				},
+				{
+					role: "user",
+					content: `Question:\n${question}\n\nMode: ${mode}\n\nFile contexts:\n${evidencePack}`,
+				},
+			],
+		},
+		{
+			name: "context_research_distillation",
+			schema: {
+				type: "object",
+				additionalProperties: false,
+				properties: {
+					directAnswer: { type: "string" },
+					mechanism: { type: "string" },
+					files: {
+						type: "array",
+						items: {
+							type: "object",
+							additionalProperties: false,
+							properties: {
+								path: { type: "string" },
+								why: { type: "string" },
+							},
+							required: ["path", "why"],
+						},
+					},
+					evidence: {
+						type: "array",
+						items: {
+							type: "object",
+							additionalProperties: false,
+							properties: {
+								path: { type: "string" },
+								fact: { type: "string" },
+							},
+							required: ["path", "fact"],
+						},
+					},
+					risks: { type: "array", items: { type: "string" } },
+					recommendedReads: {
+						type: "array",
+						items: {
+							type: "object",
+							additionalProperties: false,
+							properties: {
+								path: { type: "string" },
+								why: { type: "string" },
+							},
+							required: ["path", "why"],
+						},
+					},
+					confidence: { type: "number" },
+				},
+				required: ["directAnswer", "mechanism", "files", "evidence", "risks", "recommendedReads", "confidence"],
+			},
+		},
+	);
+	if (!result || typeof result !== "object") return null;
+	return {
+		directAnswer: String(result.directAnswer || "").slice(0, maxOutputChars),
+		mechanism: String(result.mechanism || "").slice(0, maxOutputChars),
+		files: Array.isArray(result.files) ? result.files.slice(0, 20) : [],
+		evidence: Array.isArray(result.evidence) ? result.evidence.slice(0, 30) : [],
+		risks: Array.isArray(result.risks) ? result.risks.slice(0, 20).map(String) : [],
+		recommendedReads: Array.isArray(result.recommendedReads) ? result.recommendedReads.slice(0, 20) : [],
+		confidence: Number.isFinite(result.confidence) ? Math.max(0, Math.min(1, result.confidence)) : 0,
+	};
 }
 
 export {

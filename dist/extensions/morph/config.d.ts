@@ -8,9 +8,9 @@ declare const DEFAULT_STATS_RETENTION_DAYS = 30;
 declare const EXISTING_CODE_MARKER = "// ... existing code ...";
 declare const MORPH_ROUTING_HINT_HEADER = "Morph plugin routing hints:";
 declare const READONLY_AGENTS: string[];
-declare const MORPH_FASTAPPLY_AGENT_BLOCK_START = "<!-- pi-morphllm-plugin:fastapply:start -->";
-declare const MORPH_FASTAPPLY_AGENT_BLOCK_END = "<!-- pi-morphllm-plugin:fastapply:end -->";
-declare const MORPH_FASTAPPLY_AGENT_INSTRUCTION_BLOCK: string;
+declare const MORPH_AGENT_BLOCK_START = "<!-- pi-morphllm-plugin:tools:start -->";
+declare const MORPH_AGENT_BLOCK_END = "<!-- pi-morphllm-plugin:tools:end -->";
+declare const MORPH_AGENT_INSTRUCTION_BLOCK: string;
 export declare function ensureGlobalMorphAgentInstruction(): {
     updated: boolean;
     path: string;
@@ -34,6 +34,10 @@ export declare function getMorphConfig(cwd?: string): {
     fastApplyEnabled: boolean;
     warpgrepEnabled: boolean;
     warpgrepGithubEnabled: boolean;
+    contextResearchEnabled: boolean;
+    contextResearchMaxContexts: number;
+    contextResearchMaxInputChars: number;
+    contextResearchMaxOutputChars: number;
     browserUrlEnabled: boolean;
     autoCompactEnabled: boolean;
     previewPrEnabled: boolean;
@@ -79,9 +83,10 @@ export declare function getMorphConfig(cwd?: string): {
     compactTokenLimit: any;
     timeoutMs: any;
     warpGrepTimeoutMs: any;
+    warpGrepMaxKeyAttempts: number;
     compactTimeoutMs: any;
     browserTimeoutMs: any;
     browserRecordingTimeoutMs: any;
     previewBrowserTimeoutMs: any;
 };
-export { DEFAULT_MORPH_BASE_URL, DEFAULT_BROWSER_TIMEOUT_MS, DEFAULT_BROWSER_RECORDING_TIMEOUT_MS, DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS, DEFAULT_STATS_DASHBOARD_PORT, getDefaultProfileRegistryPath, DEFAULT_STATS_RETENTION_DAYS, EXISTING_CODE_MARKER, MORPH_ROUTING_HINT_HEADER, READONLY_AGENTS, MORPH_FASTAPPLY_AGENT_BLOCK_END, MORPH_FASTAPPLY_AGENT_BLOCK_START, MORPH_FASTAPPLY_AGENT_INSTRUCTION_BLOCK, };
+export { DEFAULT_MORPH_BASE_URL, DEFAULT_BROWSER_TIMEOUT_MS, DEFAULT_BROWSER_RECORDING_TIMEOUT_MS, DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS, DEFAULT_STATS_DASHBOARD_PORT, getDefaultProfileRegistryPath, DEFAULT_STATS_RETENTION_DAYS, EXISTING_CODE_MARKER, MORPH_ROUTING_HINT_HEADER, READONLY_AGENTS, MORPH_AGENT_BLOCK_END, MORPH_AGENT_BLOCK_START, MORPH_AGENT_INSTRUCTION_BLOCK, };

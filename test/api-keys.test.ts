@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -8,7 +8,16 @@ async function loadApiKeysModule() {
 	return import(`../extensions/morph/api-keys.js?${Date.now()}-${Math.random()}`);
 }
 
-test("invalid API key is blocked and valid key is clearable", async () => {
+async function pathExists(path) {
+	try {
+		await stat(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+test("invalid API key is archived without writing invalid state", async () => {
 	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-api-keys-"));
 	const statePath = path.join(tempDir, "state.json");
 	const mod = await loadApiKeysModule();
@@ -23,13 +32,10 @@ test("invalid API key is blocked and valid key is clearable", async () => {
 			cooldownMs: 14 * 24 * 60 * 60 * 1000,
 		});
 		assert.equal(entry.status, "invalid");
-		assert.equal(mod.isApiKeyBlocked(apiKey, { statePath }), true);
-		assert.equal(mod.getApiKeyBlockEntry(apiKey, { statePath }).status, "invalid");
-		assert.equal(mod.summarizeApiKeys([apiKey], { statePath })[0].fingerprint, fingerprint);
-
-		const cleared = mod.clearApiKeyInvalid(apiKey, { statePath });
-		assert.equal(cleared.status, "ok");
 		assert.equal(mod.isApiKeyBlocked(apiKey, { statePath }), false);
+		assert.equal(mod.getApiKeyBlockEntry(apiKey, { statePath }), null);
+		assert.equal(await pathExists(statePath), false);
+		assert.equal(mod.summarizeApiKeys([apiKey], { statePath })[0].fingerprint, fingerprint);
 	} finally {
 		await rm(tempDir, { recursive: true, force: true });
 	}
@@ -51,12 +57,12 @@ test("invalid API key is moved from key file to invalid key file", async () => {
 	const mod = await loadApiKeysModule();
 
 	try {
-		await writeFile(apiKeyFile, "good-key\nname|label|bad-key\n# keep comment\n", "utf8");
+		await writeFile(apiKeyFile, "good-key\nowner@example.com|bad-key\nname|label|other-key\n# keep comment\n", "utf8");
 		const entry = mod.markApiKeyInvalid("bad-key", "401 unauthorized", { statePath, apiKeyFile, invalidApiKeyFile });
 		assert.equal(entry.removedFromKeyFile, true);
 		assert.equal(entry.movedToInvalidFile, true);
-		assert.equal(await readFile(apiKeyFile, "utf8"), "good-key\n# keep comment\n");
-		assert.match(await readFile(invalidApiKeyFile, "utf8"), /^name\|label\|bad-key # invalid /);
+		assert.equal(await readFile(apiKeyFile, "utf8"), "good-key\nname|label|other-key\n# keep comment\n");
+		assert.match(await readFile(invalidApiKeyFile, "utf8"), /^owner@example\.com\|bad-key # invalid /);
 	} finally {
 		await rm(tempDir, { recursive: true, force: true });
 	}

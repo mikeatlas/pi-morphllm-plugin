@@ -86,8 +86,14 @@ function renderResultBody(result, options, theme) {
 	const details = result.details || {};
 	if (details.udiff) return formatUdiffPreview(details.udiff, theme, options.expanded);
 	const summary = summarizeResultText(result);
-	const fallback = summary ? summary.split("\n").slice(0, options.expanded ? 8 : 3).join("\n") : "Morph completed";
-	return theme.fg(options.isError ? "muted" : "text", fallback);
+	if (!summary) return theme.fg(options.isError ? "muted" : "text", "Morph completed");
+	const lines = summary.split("\n");
+	const maxLines = options.expanded ? 80 : 6;
+	const rendered = lines.slice(0, maxLines);
+	if (lines.length > rendered.length) {
+		rendered.push(options.expanded ? "... preview truncated; full output is available in the tool result" : "... press Ctrl+O to expand full tool output");
+	}
+	return theme.fg(options.isError ? "muted" : "text", rendered.join("\n"));
 }
 
 export function textResult(text: any, details: any = {}) {

@@ -119,7 +119,7 @@ export declare function mapAutotestToolResult(run: any, result: any, context?: a
     diagnosisSource: string;
 };
 export declare function buildAutotestMarkdownReport({ context, preflight, authPath, results }: any): string;
-export declare function computeAutotestExitCode(overallResult: any, exitZero: any): 0 | 1 | 2;
+export declare function computeAutotestExitCode(overallResult: any, exitZero: any): 0 | 2 | 1;
 export declare function buildAutotestJSONReport({ context, preflight, authPath, results }: {
     context: any;
     preflight: any;

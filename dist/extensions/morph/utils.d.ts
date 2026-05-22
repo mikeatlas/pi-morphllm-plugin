@@ -1,10 +1,13 @@
 import { EXISTING_CODE_MARKER, READONLY_AGENTS } from "./config.js";
 declare const CHARS_PER_TOKEN = 3;
+export declare function normalizeLineRanges(lines: any): string | number[][];
+export declare function formatLineRanges(lines: any): string;
 export declare function normalizeCodeEditInput(codeEdit: any): any;
 export declare function serializePart(part: any): any;
 export declare function estimateCharsFromMessages(messages: any): any;
 export declare function compactThresholdToChars(config: any, contextWindowTokens: any): number;
 export declare function formatWarpGrepStep(step: any): string;
+export declare function normalizeWarpGrepContexts(contexts: any): any[];
 export declare function formatWarpGrepResult(result: any): string;
 export declare function buildMorphSystemRoutingHint(config: any): string;
 export declare function buildToolRuntimeNotes(toolName: any, config: any): any[];

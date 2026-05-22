@@ -119,13 +119,18 @@ test("prefers global ~/.pi/agent/morph.json over project files", async () => {
 		assert.equal(config.statsDashboard.port, 47631);
 		assert.equal(config.statsDashboard.autoOpen, true);
 		assert.equal(config.invalidApiKeyCooldownMs, 14 * 24 * 60 * 60 * 1000);
-		assert.ok(config.apiKeyStatePath.endsWith(path.join(".pi", "agent", "morph-api-keys.json")));
+		assert.ok(config.apiKeyStatePath.endsWith(path.join(".pi", "agent", "morph-api-keys.json")) || config.apiKeyStatePath.includes("pi-morph-api-keys-"));
 		assert.equal(config.statsDashboard.retentionDays, 30);
-		assert.equal(config.fastModel.enabled, false);
+		assert.equal(config.fastModel.enabled, true);
 		assert.equal(config.fastModel.model, "morph-dsv4flash");
 		assert.equal(config.fastModel.errorClassifierEnabled, true);
 		assert.equal(config.fastModel.smartContinuationEnabled, true);
 		assert.equal(config.fastModel.repairSuggestionsEnabled, true);
+		assert.equal(config.contextResearchEnabled, true);
+		assert.equal(config.contextResearchMaxContexts, 12);
+		assert.equal(config.contextResearchMaxInputChars, 80000);
+		assert.equal(config.contextResearchMaxOutputChars, 6000);
+		assert.equal(config.warpGrepMaxKeyAttempts, 5);
 		assert.equal(typeof config.compactQuery, "string");
 		assert.equal(config.compactIncludeMarkers, true);
 		assert.equal(config.compactIncludeLineRanges, true);
@@ -171,6 +176,7 @@ test("loads config from .pi/morph.json when global config is absent", async () =
 		assert.equal(config.previewBrowserTimeoutMs, 300000);
 		assert.equal(config.profileRegistryPath, path.join(tempHome, ".pi", "agent", "morph-profiles.json"));
 		assert.equal(config.warpGrepTimeoutMs, 12345);
+		assert.equal(config.warpGrepMaxKeyAttempts, 5);
 		assert.equal(config.routing.editMode, "force");
 		assert.equal(config.routing.codebaseSearchMode, "force");
 		assert.equal(config.routing.githubSearchMode, "force");
@@ -247,6 +253,10 @@ test("ensureMorphConfigFile creates global config by default", async () => {
 		assert.equal(json.browserTimeoutMs, 300000);
 		assert.equal(json.browserRecordingTimeoutMs, 300000);
 		assert.equal(json.previewBrowserTimeoutMs, 300000);
+		assert.equal(json.contextResearchEnabled, true);
+		assert.equal(json.contextResearchMaxContexts, 12);
+		assert.equal(json.contextResearchMaxInputChars, 80000);
+		assert.equal(json.contextResearchMaxOutputChars, 6000);
 		assert.equal(json.profileRegistryPath, path.join(tempHome, ".pi", "agent", "morph-profiles.json"));
 		assert.equal(json.statsDashboard.enabled, false);
 		assert.equal(json.statsDashboard.port, 47631);
@@ -336,10 +346,14 @@ test("ensureGlobalMorphAgentInstruction creates a dedicated AGENTS.md block once
 
 		const agentsPath = path.join(tempHome, ".pi", "agent", "AGENTS.md");
 		const firstRaw = await readFile(agentsPath, "utf8");
-		assert.match(firstRaw, /<!-- pi-morphllm-plugin:fastapply:start -->/);
-		assert.match(firstRaw, /For non-trivial existing-file edits, prefer morph_fastapply/);
-		assert.match(firstRaw, /tighten anchors once before falling back to native edit/);
-		assert.match(firstRaw, /<!-- pi-morphllm-plugin:fastapply:end -->/);
+		assert.match(firstRaw, /<!-- pi-morphllm-plugin:tools:start -->/);
+		assert.match(firstRaw, /Morph plugin (global fallback|automatic tool routing) guidance:/);
+		assert.doesNotMatch(firstRaw, /Morph plugin routing hints:/);
+		assert.match(firstRaw, /morph_context_research( automatically)? for broad local codebase understanding/);
+		assert.match(firstRaw, /warpgrep_codebase_search for quick local codebase discovery/);
+		assert.match(firstRaw, /morph_fastapply for non-trivial existing-file edits/);
+		assert.match(firstRaw, /morph_browser_test_url for direct URL/);
+		assert.match(firstRaw, /<!-- pi-morphllm-plugin:tools:end -->/);
 
 		const second = mod.ensureGlobalMorphAgentInstruction();
 		assert.equal(second.updated, false);
@@ -352,7 +366,7 @@ test("ensureGlobalMorphAgentInstruction creates a dedicated AGENTS.md block once
 	}
 });
 
-test("ensureGlobalMorphAgentInstruction refreshes an outdated managed block", async () => {
+test("ensureGlobalMorphAgentInstruction migrates legacy fastapply block to all-tools block", async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const mod = await import(
 		`../extensions/morph/config.js?${Date.now()}-${Math.random()}`
@@ -378,13 +392,45 @@ test("ensureGlobalMorphAgentInstruction refreshes an outdated managed block", as
 		assert.equal(result.updated, true);
 		const raw = await readFile(agentsPath, "utf8");
 		assert.match(raw, /^before/m);
-		assert.match(raw, /For non-trivial existing-file edits, prefer morph_fastapply/);
+		assert.match(raw, /morph_context_research( automatically)? for broad local codebase understanding/);
+		assert.match(raw, /morph_fastapply for non-trivial existing-file edits/);
 		assert.match(raw, /after$/m);
 		assert.doesNotMatch(raw, /always use morph_fastapply first/);
+		assert.doesNotMatch(raw, /pi-morphllm-plugin:fastapply:start/);
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;
 		else process.env.HOME = previousHome;
 		await rm(tempHome, { recursive: true, force: true });
+	}
+});
+
+test("context research config is parsed from JSON config", async () => {
+	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-config-"));
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	await writeFile(
+		path.join(tempDir, "morph.config.json"),
+		JSON.stringify({
+			contextResearchEnabled: false,
+			contextResearchMaxContexts: 5,
+			contextResearchMaxInputChars: 12000,
+			contextResearchMaxOutputChars: 2500,
+		}),
+		"utf8",
+	);
+
+	const previousHome = process.env.HOME;
+	process.env.HOME = tempHome;
+	try {
+		const config = await loadConfig(tempDir);
+		assert.equal(config.contextResearchEnabled, false);
+		assert.equal(config.contextResearchMaxContexts, 5);
+		assert.equal(config.contextResearchMaxInputChars, 12000);
+		assert.equal(config.contextResearchMaxOutputChars, 2500);
+	} finally {
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempDir, { recursive: true, force: true });
 	}
 });
 

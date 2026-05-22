@@ -21,4 +21,13 @@ export declare function suggestToolRepairWithFastModel(config: any, clients: any
     confidence: number;
 }>;
 export declare function formatToolRepairSuggestion(suggestion: any): string;
+export declare function distillContextResearchWithFastModel(config: any, clients: any, payload?: any): Promise<{
+    directAnswer: string;
+    mechanism: string;
+    files: any;
+    evidence: any;
+    risks: any;
+    recommendedReads: any;
+    confidence: number;
+}>;
 export { DEFAULT_FAST_MODEL, DEFAULT_FAST_MODEL_BASE_URL, DEFAULT_FAST_MODEL_TIMEOUT_MS, };

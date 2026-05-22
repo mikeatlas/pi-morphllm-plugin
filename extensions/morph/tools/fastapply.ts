@@ -15,6 +15,20 @@ function buildClientUnavailableError(clients, fallbackHint) {
 	return `MORPH_API_KEY not configured.${fallbackHint ? ` Fallback: ${fallbackHint}` : ""}`;
 }
 
+function isLikelyTinyExactReplacement(codeEdit) {
+	const trimmed = String(codeEdit || "").trim();
+	if (!trimmed) return false;
+	if (trimmed.includes(EXISTING_CODE_MARKER)) return false;
+	const lineCount = trimmed.split("\n").length;
+	return lineCount <= 3 && trimmed.length <= 200;
+}
+
+function hasPlaceholderLikeMarker(text) {
+	if (!text) return false;
+	if (text.includes(EXISTING_CODE_MARKER)) return true;
+	return /\/\/\s*\.\.\.\s*existing\s+code\s*\.\.\./i.test(text);
+}
+
 export function buildMorphFastApplyTool(config, clients) {
 	const description = appendRuntimeNotes(
 		`Edit existing files using partial code snippets with "${EXISTING_CODE_MARKER}" markers. Morph merges your changes into the full file and supports dry-run previews.`,
@@ -28,6 +42,7 @@ export function buildMorphFastApplyTool(config, clients) {
 		promptSnippet:
 			"Fast apply for non-trivial existing-file edits using lazy existing-code markers.",
 		promptGuidelines: [
+			"Do not wait for the user to name morph_fastapply; choose it automatically for matching existing-file edit tasks.",
 			"Read the target file before choosing between native edit and morph_fastapply.",
 			"Use morph_fastapply for non-trivial existing-file edits: files over about 80 lines, block-shape changes, multi-location edits, refactors, or brittle exact replacements.",
 			"Use morph_fastapply with // ... existing code ... markers around unchanged regions.",
@@ -76,7 +91,7 @@ export function buildMorphFastApplyTool(config, clients) {
 
 			const normalizedCodeEdit = normalizeCodeEditInput(params.code_edit);
 			const absolutePath = resolvePath(ctx, params.target_filepath);
-			const dryRun = Boolean(params.dry_run);
+			const dryRun = params.dry_run === true;
 			const buildRepairMessage = async (error, context = {}) => {
 				const suggestion = await suggestToolRepairWithFastModel(config, clients, {
 					toolName: "morph_fastapply",
@@ -113,8 +128,9 @@ export function buildMorphFastApplyTool(config, clients) {
 
 				const originalLineCount = originalCode.length === 0 ? 0 : originalCode.split("\n").length;
 				if (
-					originalLineCount > 10 &&
-					!normalizedCodeEdit.includes(EXISTING_CODE_MARKER)
+					originalLineCount > 0 &&
+					!normalizedCodeEdit.includes(EXISTING_CODE_MARKER) &&
+					!isLikelyTinyExactReplacement(normalizedCodeEdit)
 				) {
 					const smallFileHint =
 						originalLineCount < 100
@@ -165,9 +181,9 @@ export function buildMorphFastApplyTool(config, clients) {
 				}
 
 				if (
-					normalizedCodeEdit.includes(EXISTING_CODE_MARKER) &&
-					!originalCode.includes(EXISTING_CODE_MARKER) &&
-					result.mergedCode.includes(EXISTING_CODE_MARKER)
+					hasPlaceholderLikeMarker(normalizedCodeEdit) &&
+					!hasPlaceholderLikeMarker(originalCode) &&
+					hasPlaceholderLikeMarker(result.mergedCode)
 				) {
 					return errorResult(
 						await buildRepairMessage(

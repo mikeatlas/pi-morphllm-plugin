@@ -1,5 +1,6 @@
 export { buildMorphBrowserUrlTool } from "./tools/browser-url.js";
 export { buildMorphFastApplyTool } from "./tools/fastapply.js";
+export { buildMorphContextResearchTool } from "./tools/context-research.js";
 export {
 	buildMorphGlancePrTool,
 	buildMorphGlancePrTool as buildMorphPreviewPrTool,

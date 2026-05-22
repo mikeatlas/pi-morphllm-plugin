@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { Type } from "typebox";
 import { buildMorphBrowserUrlTool } from "./tools/browser-url.js";
 import { buildMorphFastApplyTool } from "./tools/fastapply.js";
+import { buildMorphContextResearchTool } from "./tools/context-research.js";
 import { buildMorphGlancePrTool } from "./tools/preview-pr.js";
 import { buildWarpGrepGithubTool, buildWarpGrepTool } from "./tools/warpgrep.js";
 import {
@@ -194,27 +195,32 @@ async function probeExistingStatsDashboard(statsConfig) {
 	}
 }
 
-function shouldForceMorphEdit(config) {
-	return config.routing?.editMode === "force";
-}
-
-function shouldForceCodebaseSearch(config) {
-	return config.routing?.codebaseSearchMode === "force";
-}
-
-function shouldForceGithubSearch(config) {
-	return config.routing?.githubSearchMode === "force";
-}
-
-function ensureGlobalMorphAgentInstructionSafely(config) {
-	if (!config.fastApplyEnabled || !shouldForceMorphEdit(config)) {
-		return { updated: false, skipped: true };
-	}
-
+function ensureGlobalMorphAgentInstructionSafely() {
 	try {
 		return ensureGlobalMorphAgentInstruction();
 	} catch {
 		return { updated: false, skipped: true };
+	}
+}
+
+function registerMorphTools(pi, runtimeConfig, clients) {
+	if (runtimeConfig.fastApplyEnabled) {
+		pi.registerTool(buildMorphFastApplyTool(runtimeConfig, clients));
+	}
+	if (runtimeConfig.warpgrepEnabled) {
+		pi.registerTool(buildWarpGrepTool(runtimeConfig, clients));
+	}
+	if (runtimeConfig.warpgrepGithubEnabled) {
+		pi.registerTool(buildWarpGrepGithubTool(runtimeConfig, clients));
+	}
+	if (runtimeConfig.contextResearchEnabled) {
+		pi.registerTool(buildMorphContextResearchTool(runtimeConfig, clients));
+	}
+	if (runtimeConfig.browserUrlEnabled) {
+		pi.registerTool(buildMorphBrowserUrlTool(runtimeConfig, clients));
+	}
+	if (runtimeConfig.previewPrEnabled) {
+		pi.registerTool(buildMorphGlancePrTool(runtimeConfig, clients));
 	}
 }
 
@@ -314,7 +320,7 @@ async function testAllMorphApiKeys(config, clients, onProgress = null) {
 		const result = await runMorphApiProbeWithKey(config, clients, item.apiKey);
 		const blocked = summarizeApiKeys([item.apiKey], { statePath: config.apiKeyStatePath })[0];
 		const blockedUntil = blocked.entry?.blockedUntilIso ? ` blockedUntil=${blocked.entry.blockedUntilIso}` : "";
-		const line = `- ${item.fingerprint}: ${result.status} - ${result.message}${blockedUntil}`;
+		const line = `- ${index + 1}/${items.length} ${item.fingerprint}: ${result.status} - ${result.message}${blockedUntil}`;
 		if (result.status === "ok") okCount += 1;
 		else if (["invalid", "rate_limited"].includes(result.status)) invalidCount += 1;
 		else failedCount += 1;
@@ -926,7 +932,7 @@ export async function registerMorphExtension(pi) {
 		config = getMorphConfig(process.cwd());
 	}
 	if (!runningInSubagentChild) {
-		ensureGlobalMorphAgentInstructionSafely(config);
+		ensureGlobalMorphAgentInstructionSafely();
 	}
 	const clients = await createClients(runtimeConfig);
 	const autoCompactStates = new Map();
@@ -983,21 +989,7 @@ export async function registerMorphExtension(pi) {
 	};
 
 	if (runningInSubagentChild) {
-		if (runtimeConfig.fastApplyEnabled) {
-			pi.registerTool(buildMorphFastApplyTool(runtimeConfig, clients));
-		}
-		if (runtimeConfig.warpgrepEnabled) {
-			pi.registerTool(buildWarpGrepTool(runtimeConfig, clients));
-		}
-		if (runtimeConfig.warpgrepGithubEnabled) {
-			pi.registerTool(buildWarpGrepGithubTool(runtimeConfig, clients));
-		}
-		if (runtimeConfig.browserUrlEnabled) {
-			pi.registerTool(buildMorphBrowserUrlTool(runtimeConfig, clients));
-		}
-		if (runtimeConfig.previewPrEnabled) {
-			pi.registerTool(buildMorphGlancePrTool(runtimeConfig, clients));
-		}
+		registerMorphTools(pi, runtimeConfig, clients);
 		return;
 	}
 
@@ -1135,21 +1127,7 @@ export async function registerMorphExtension(pi) {
 	);
 	let modelContextTokens = 128000;
 
-	if (config.fastApplyEnabled) {
-		pi.registerTool(buildMorphFastApplyTool(config, clients));
-	}
-	if (config.warpgrepEnabled) {
-		pi.registerTool(buildWarpGrepTool(config, clients));
-	}
-	if (config.warpgrepGithubEnabled) {
-		pi.registerTool(buildWarpGrepGithubTool(config, clients));
-	}
-	if (config.browserUrlEnabled) {
-		pi.registerTool(buildMorphBrowserUrlTool(config, clients));
-	}
-	if (config.previewPrEnabled) {
-		pi.registerTool(buildMorphGlancePrTool(config, clients));
-	}
+	registerMorphTools(pi, config, clients);
 
 	pi.on("session_start", async (_event, ctx) => {
 		activeSessionCount += 1;
@@ -1508,18 +1486,21 @@ export async function registerMorphExtension(pi) {
 	pi.registerCommand("morph_test_keys", {
 		description: "Test all configured Morph API keys and quarantine invalid keys for the cooldown window",
 		handler: async (_args, ctx) => {
-			if (ctx.hasUI) {
-				safeNotify(ctx, "Testing all Morph API keys...", "info");
-				safeSetStatus(ctx, "morph_test_keys", `0/${config.apiKeys?.length || 0}`);
-			}
+			const progressLines = [];
+			const publishProgress = (message, level = "info") => {
+				progressLines.push(message);
+				if (!ctx.hasUI) return;
+				safeSetStatus(ctx, "morph_test_keys", message);
+				safeNotify(ctx, message, level);
+			};
+			publishProgress(`Testing all Morph API keys... 0/${config.apiKeys?.length || 0}`);
 			let testedCount = 0;
 			let okCount = 0;
 			let invalidCount = 0;
 			let failedCount = 0;
 			const message = (await testAllMorphApiKeys(config, clients, (progress) => {
-				if (!ctx.hasUI) return;
 				if (progress.phase === "running") {
-					safeSetStatus(ctx, "morph_test_keys", `${progress.index}/${progress.total} testing ${progress.fingerprint}`);
+					publishProgress(`Testing Morph API key ${progress.index}/${progress.total}: ${progress.fingerprint}`);
 					return;
 				}
 				if (progress.phase === "result") {
@@ -1527,10 +1508,8 @@ export async function registerMorphExtension(pi) {
 					if (progress.status === "ok") okCount += 1;
 					else if (["invalid", "rate_limited"].includes(progress.status)) invalidCount += 1;
 					else failedCount += 1;
-					safeSetStatus(ctx, "morph_test_keys", `${progress.index}/${progress.total} ${progress.status}`);
-					if (progress.status !== "ok") {
-						safeNotify(ctx, progress.line, progress.status === "invalid" ? "warning" : "error");
-					}
+					const level = progress.status === "ok" ? "info" : progress.status === "invalid" ? "warning" : "error";
+					publishProgress(`${progress.index}/${progress.total} ${progress.status}: ${progress.line}`, level);
 				}
 			})).join("\n");
 			if (ctx.hasUI) {
@@ -1539,7 +1518,7 @@ export async function registerMorphExtension(pi) {
 				safeNotify(ctx, `${message}\n${finalSummary}`, "info");
 				return;
 			}
-			return { content: [{ type: "text", text: message }] };
+			return { content: [{ type: "text", text: [...progressLines, message].join("\n") }] };
 		},
 	});
 

@@ -11,7 +11,16 @@ export declare function moveApiKeyToInvalidFile(apiKey: any, apiKeyFilePath: any
 };
 export declare function readApiKeyState(statePath?: string): any;
 export declare function writeApiKeyState(state: any, statePath?: string): void;
-export declare function markApiKeyInvalid(apiKey: any, reason: any, options?: any): any;
+export declare function markApiKeyInvalid(apiKey: any, reason: any, options?: any): {
+    removedFromKeyFile: boolean;
+    movedToInvalidFile: boolean;
+    invalidApiKeyFile: string;
+    status: string;
+    reason: string;
+    lastFailedAt: string;
+    blockedUntil: number;
+    blockedUntilIso: any;
+};
 export declare function markApiKeyRateLimited(apiKey: any, error: any, options?: any): any;
 export declare function clearApiKeyInvalid(apiKey: any, options?: any): any;
 export declare function isApiKeyBlocked(apiKey: any, options?: any): boolean;

@@ -40,6 +40,7 @@ export function buildWarpGrepTool(config, clients) {
 		),
 		promptSnippet: "Exploratory local codebase search using Morph WarpGrep.",
 		promptGuidelines: [
+			"Do not wait for the user to name warpgrep_codebase_search; choose it automatically for quick local codebase discovery questions.",
 			"Use warpgrep_codebase_search for exploratory questions about how the current codebase works.",
 			"If warpgrep_codebase_search fails or is unavailable, fall back to bash with rg and then read matching files.",
 		],
@@ -72,7 +73,7 @@ export function buildWarpGrepTool(config, clients) {
 
 			try {
 				let selectedApiKey = null;
-				const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: "WarpGrep" }, async ({ client, apiKey }) => {
+				const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: "WarpGrep", maxAttempts: config.warpGrepMaxKeyAttempts || 5 }, async ({ client, apiKey }) => {
 					selectedApiKey = apiKey;
 					const generator = client.execute({
 						searchTerm: params.search_term,
@@ -108,7 +109,7 @@ export function buildWarpGrepTool(config, clients) {
 				});
 			} catch (error) {
 				if (error?.allKeysBlocked) {
-					return errorResult(getBlockedApiKeyMessage("WarpGrep"));
+					return errorResult(`${getBlockedApiKeyMessage("WarpGrep")} Fallback: use bash with rg and then read matching files.`);
 				}
 				return errorResult(
 					`WarpGrep search failed: ${error.message}. Fallback: use bash with rg and then read matching files.`,
@@ -184,7 +185,7 @@ export function buildWarpGrepGithubTool(config, clients) {
 
 			try {
 				let selectedApiKey = null;
-				const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: "WarpGrep GitHub" }, async ({ client, apiKey }) => {
+				const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: "WarpGrep GitHub", maxAttempts: config.warpGrepMaxKeyAttempts || 5 }, async ({ client, apiKey }) => {
 					selectedApiKey = apiKey;
 					const stream = client.searchGitHub({
 						searchTerm: params.search_term,
@@ -240,7 +241,7 @@ export function buildWarpGrepGithubTool(config, clients) {
 				);
 			} catch (error) {
 				if (error?.allKeysBlocked) {
-					return errorResult(getBlockedApiKeyMessage("WarpGrep GitHub"));
+					return errorResult(`${getBlockedApiKeyMessage("WarpGrep GitHub")} Fallback: use GitHub search/file tools or web search.`);
 				}
 				const suggestions = await fetchGitHubRepoSuggestions(
 					locator.repo,

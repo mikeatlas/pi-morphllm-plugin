@@ -42,7 +42,11 @@ function apiKeyFromLine(line) {
     if (!trimmed || trimmed.startsWith("#"))
         return null;
     const parts = trimmed.split("|");
-    return parts.length >= 3 ? parts[2].trim() || null : trimmed;
+    if (parts.length >= 3)
+        return parts[2].trim() || null;
+    if (parts.length === 2)
+        return parts[1].trim() || null;
+    return trimmed;
 }
 function removeApiKeyLineFromFile(apiKey, apiKeyFilePath) {
     if (!apiKey || !apiKeyFilePath || !existsSync(apiKeyFilePath))
@@ -99,21 +103,15 @@ export function markApiKeyInvalid(apiKey, reason, options = {}) {
     const fingerprint = fingerprintApiKey(apiKey);
     if (!fingerprint)
         return null;
-    const statePath = options.statePath || DEFAULT_API_KEY_STATE_PATH;
-    const cooldownMs = Number.isFinite(options.cooldownMs) ? options.cooldownMs : DEFAULT_INVALID_API_KEY_COOLDOWN_MS;
-    const blockedUntil = nowMs() + cooldownMs;
-    const state = readApiKeyState(statePath);
-    state.keys[fingerprint] = {
-        ...(state.keys[fingerprint] || {}),
+    const archived = moveApiKeyToInvalidFile(apiKey, options.apiKeyFile, options.invalidApiKeyFile, reason);
+    return {
         status: "invalid",
         reason: String(reason || "authentication error"),
         lastFailedAt: new Date(nowMs()).toISOString(),
-        blockedUntil,
-        blockedUntilIso: new Date(blockedUntil).toISOString(),
-        ...moveApiKeyToInvalidFile(apiKey, options.apiKeyFile, options.invalidApiKeyFile, reason),
+        blockedUntil: 0,
+        blockedUntilIso: null,
+        ...archived,
     };
-    writeApiKeyState(state, statePath);
-    return state.keys[fingerprint];
 }
 export function markApiKeyRateLimited(apiKey, error, options = {}) {
     const fingerprint = fingerprintApiKey(apiKey);

@@ -1,6 +1,56 @@
 import { EXISTING_CODE_MARKER, MORPH_ROUTING_HINT_HEADER, READONLY_AGENTS, } from "./config.js";
 const PLAUSIBLE_PATH_RE = /[/\\]|\.[\w]+$/;
 const CHARS_PER_TOKEN = 3;
+export function normalizeLineRanges(lines) {
+    if (!lines || lines === "*")
+        return "*";
+    if (typeof lines === "string")
+        return lines.trim() || "*";
+    if (typeof lines === "number")
+        return [[lines, lines]];
+    if (Array.isArray(lines)) {
+        const normalized = lines
+            .map((range) => {
+            if (typeof range === "number")
+                return [range, range];
+            if (typeof range === "string") {
+                const match = range.match(/(\d+)(?:\D+(\d+))?/);
+                if (!match)
+                    return null;
+                const start = Number(match[1]);
+                const end = Number(match[2] || match[1]);
+                return Number.isFinite(start) && Number.isFinite(end) ? [start, end] : null;
+            }
+            if (Array.isArray(range)) {
+                const start = Number(range[0]);
+                const end = Number(range[1] ?? range[0]);
+                return Number.isFinite(start) && Number.isFinite(end) ? [start, end] : null;
+            }
+            if (range && typeof range === "object") {
+                const start = Number(range.start ?? range.from ?? range.line);
+                const end = Number(range.end ?? range.to ?? start);
+                return Number.isFinite(start) && Number.isFinite(end) ? [start, end] : null;
+            }
+            return null;
+        })
+            .filter(Boolean);
+        return normalized.length > 0 ? normalized : "*";
+    }
+    if (lines && typeof lines === "object") {
+        const start = Number(lines.start ?? lines.from ?? lines.line);
+        const end = Number(lines.end ?? lines.to ?? start);
+        return Number.isFinite(start) && Number.isFinite(end) ? [[start, end]] : "*";
+    }
+    return "*";
+}
+export function formatLineRanges(lines) {
+    const normalized = normalizeLineRanges(lines);
+    if (normalized === "*")
+        return "*";
+    if (typeof normalized === "string")
+        return normalized;
+    return normalized.map(([start, end]) => `${start}-${end}`).join(",");
+}
 export function normalizeCodeEditInput(codeEdit) {
     const trimmed = codeEdit.trim();
     const lines = trimmed.split("\n");
@@ -91,6 +141,30 @@ export function formatWarpGrepStep(step) {
     }
     return lines.join("\n");
 }
+function readWarpGrepContextContent(ctx) {
+    return typeof ctx?.content === "string"
+        ? ctx.content
+        : typeof ctx?.snippet === "string"
+            ? ctx.snippet
+            : typeof ctx?.text === "string"
+                ? ctx.text
+                : typeof ctx?.body === "string"
+                    ? ctx.body
+                    : "";
+}
+function readWarpGrepContextFile(ctx) {
+    return String(ctx?.file || ctx?.path || ctx?.filename || "").trim();
+}
+export function normalizeWarpGrepContexts(contexts) {
+    return (Array.isArray(contexts) ? contexts : [])
+        .map((ctx) => ({
+        ...ctx,
+        file: readWarpGrepContextFile(ctx),
+        content: readWarpGrepContextContent(ctx),
+        lines: normalizeLineRanges(ctx?.lines || ctx?.lineRange || ctx?.range || "*"),
+    }))
+        .filter((ctx) => ctx.file && PLAUSIBLE_PATH_RE.test(ctx.file) && ctx.content.trim().length > 0);
+}
 export function formatWarpGrepResult(result) {
     if (!result.success) {
         return `Search failed: ${result.error || "search returned no error details."}`;
@@ -98,24 +172,19 @@ export function formatWarpGrepResult(result) {
     if (!result.contexts || result.contexts.length === 0) {
         return "No relevant code found. Try rephrasing your search term.";
     }
-    const valid = result.contexts.filter((ctx) => Boolean(ctx.file) &&
-        PLAUSIBLE_PATH_RE.test(ctx.file) &&
-        ctx.content.length > 0);
+    const valid = normalizeWarpGrepContexts(result.contexts);
     if (valid.length === 0) {
         return "Search returned malformed file contexts. Fallback to native grep/read tools.";
     }
     const parts = ["Relevant context found:"];
     for (const ctx of valid) {
-        const rangeStr = !ctx.lines || ctx.lines === "*"
-            ? "*"
-            : ctx.lines.map(([start, end]) => `${start}-${end}`).join(",");
+        const rangeStr = formatLineRanges(ctx.lines);
         parts.push(`- ${ctx.file}:${rangeStr}`);
     }
     parts.push("\nFile contents:\n");
     for (const ctx of valid) {
-        const rangeStr = !ctx.lines || ctx.lines === "*"
-            ? ""
-            : ` lines="${ctx.lines.map(([start, end]) => `${start}-${end}`).join(",")}"`;
+        const formattedRange = formatLineRanges(ctx.lines);
+        const rangeStr = formattedRange === "*" ? "" : ` lines="${formattedRange}"`;
         parts.push(`<file path="${ctx.file}"${rangeStr}>`);
         parts.push(ctx.content);
         parts.push("</file>\n");
@@ -138,20 +207,20 @@ export function buildMorphSystemRoutingHint(config) {
             buildFallbackLine(fallbackEnabled, "If morph_fastapply is unavailable, fall back to native edit for tiny exact replacements or write for new files."),
             buildFallbackLine(fallbackEnabled, "If warpgrep_codebase_search is unavailable, fall back to bash with rg and then read matching files."),
             buildFallbackLine(fallbackEnabled, "If warpgrep_github_search is unavailable, fall back to GitHub search/file tools or web search."),
+            buildFallbackLine(fallbackEnabled, "If morph_context_research is unavailable, fall back to warpgrep_codebase_search or bash with rg for local research."),
         ]
             .filter(Boolean)
             .join("\n");
     }
     const lines = [MORPH_ROUTING_HINT_HEADER];
-    lines.push("- This plugin adds Morph-powered tools for existing-file editing, local codebase search, public GitHub source search, browser URL testing, PR preview testing, and session compaction.");
-    lines.push("- Pick tools by job type: morph_fastapply for non-trivial existing-file edits, warpgrep_codebase_search for local codebase questions, warpgrep_github_search for public GitHub source questions, morph_browser_test_url for direct URL or visible UI flow testing, morph_preview_test_pr for PR preview validation with GitHub context, and Morph compaction for long session context reduction.");
-    lines.push("- Always read the target file before choosing between native edit and morph_fastapply; for non-trivial existing-file edits, prepare anchors and use morph_fastapply.");
-    lines.push("- Use native edit only for tiny exact one-block replacements; use native write for brand new files.");
-    lines.push("- Use morph_fastapply for non-trivial existing-file edits after preparing 1-3 exact marker-wrapped anchor snippets from the file.");
-    lines.push("- If the model chooses a workable native edit for a tiny exact replacement, allow it and continue instead of blocking.");
+    lines.push("- This plugin adds Morph-powered tools for existing-file editing, distilled context research, local codebase search, public GitHub source search, browser URL testing, PR preview testing, and session compaction.");
+    lines.push("- Do not wait for the user to name Morph tools. Route matching tasks to Morph tools automatically: editing existing files, researching/auditing code, searching the repo or GitHub, testing URLs, validating PR previews, and compacting long sessions.");
+    lines.push("- For audit, bug-hunt, edge-case, risky-behavior, architecture, or planning prompts, call morph_context_research before rg/read/search. Do not start with raw rg for these broad research tasks unless morph_context_research is unavailable or fails.");
+    lines.push("- Pick tools by job type: morph_context_research for broad audits/explanations/planning before reading many files, morph_fastapply for non-trivial existing-file edits, warpgrep_codebase_search for quick local codebase location questions, warpgrep_github_search for public GitHub source questions, morph_browser_test_url for direct URL or visible UI flow testing, morph_preview_test_pr for PR preview validation with GitHub context, and Morph compaction for long session context reduction.");
+    lines.push("- Edit workflow: read the target file first; use morph_fastapply for non-trivial existing-file edits with 1-3 marker-wrapped anchors, native edit for tiny exact replacements, and native write for brand new files.");
     if (config.fastApplyEnabled) {
         if (editMode === "force") {
-            lines.push("- Force the strongest morph_fastapply-first guidance for non-trivial existing-file edits after the file has been read and anchor snippets are available; native edit remains for tiny exact replacements and write remains for new files.");
+            lines.push("- Force the strongest morph_fastapply-first guidance: automatically choose morph_fastapply for non-trivial existing-file edits after the file has been read and anchor snippets are available; native edit remains only for tiny exact replacements and write remains only for new files.");
         }
         else if (editMode === "strong") {
             lines.push("- Strongly prefer morph_fastapply for non-trivial existing-file edits after the file has been read and anchor snippets are available.");
@@ -167,6 +236,11 @@ export function buildMorphSystemRoutingHint(config) {
         if (!config.allowReadonlyAgents) {
             lines.push(`- morph_fastapply is blocked in readonly agents: ${READONLY_AGENTS.join(", ")}.`);
         }
+    }
+    if (config.contextResearchEnabled) {
+        lines.push("- Use morph_context_research for broad local codebase understanding, audits, architecture explanations, debugging investigations, and planning before reading many files manually.");
+        lines.push("- morph_context_research modes: use mode=\"brief\" for quick explanations or initial planning; mode=\"evidence\" when the user asks for proof, relevant code, citations, audits, or comparisons; mode=\"deep\" for complex cross-file debugging, migration planning, or cross-system/module comparisons. Omit mode if unsure; never pass detailed/full/default.");
+        lines.push("- Do not use morph_context_research as the only source for code edits; read target files before modifying them, and treat local-fallback output as lower confidence.");
     }
     if (config.warpgrepEnabled) {
         lines.push(codebaseSearchMode === "force"
@@ -218,6 +292,22 @@ export function buildToolRuntimeNotes(toolName, config) {
             }
             if (!config.apiKey) {
                 notes.push("Currently unavailable until MORPH_API_KEY is configured.");
+            }
+            return notes;
+        }
+        case "morph_context_research": {
+            const notes = [];
+            if (config.apiKey) {
+                notes.push("Use this before manual multi-file read workflows for audits, architecture questions, debugging investigations, and planning.");
+                notes.push("Returns a compact brief with cited files, evidence, risks, and recommended next reads.");
+            }
+            else {
+                notes.push("Morph collection is unavailable until MORPH_API_KEY is configured, but local fallback evidence may still be returned.");
+            }
+            notes.push("Mode selection: brief for quick explanations/planning; evidence for proof, code excerpts, audits, and comparisons; deep for complex debugging, migrations, and cross-system/module comparisons.");
+            notes.push("Do not use this as the only source for edits; read target files before modifying them.");
+            if (config.routing?.fallbackToNativeTools !== false) {
+                notes.push("Fallback: use warpgrep_codebase_search for quick discovery or bash with rg and then read matching files.");
             }
             return notes;
         }

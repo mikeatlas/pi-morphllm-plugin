@@ -2,6 +2,7 @@ const DEFAULT_COMPACT_TOKEN_LIMIT = 1_000_000;
 const DEFAULT_COMPACT_TOKEN_BUDGET_RATIO = 0.8;
 export const ESTIMATED_CHARS_PER_TOKEN = 4;
 const MIN_COMPACT_CHUNK_MESSAGE_COUNT = 1;
+const MIN_RETRY_CHUNK_TOKENS = 256;
 function estimateTokensFromText(text) {
     if (!text)
         return 0;
@@ -83,6 +84,14 @@ function isMorphCompactTooLargeError(error) {
     const message = error instanceof Error ? error.message : String(error || "");
     return /input too large|max\s+1000000|too many tokens|token limit|413/i.test(message);
 }
+function isMorphCompactRetryableServerError(error) {
+    const message = error instanceof Error ? error.message : String(error || "");
+    const status = error?.status || error?.statusCode || error?.response?.status;
+    return status === 500 || /\b5\d\d\b|internal compaction error|internal server error/i.test(message);
+}
+function shouldRetryWithSmallerChunks(error) {
+    return isMorphCompactTooLargeError(error) || isMorphCompactRetryableServerError(error);
+}
 function getNextEmergencyRatio(currentRatio) {
     if (!Number.isFinite(currentRatio) || currentRatio <= 0)
         return 0.05;
@@ -106,9 +115,9 @@ async function compactChunksWithRetry(compactClient, input, config, options, chu
             return await compactChunks(compactClient, chunks, config, options, query, ratio, attempts, chunked, maxChunkTokens);
         }
         catch (error) {
-            if (!isMorphCompactTooLargeError(error))
+            if (!shouldRetryWithSmallerChunks(error) || maxChunkTokens <= MIN_RETRY_CHUNK_TOKENS)
                 throw error;
-            maxChunkTokens = Math.max(1, Math.floor(maxChunkTokens / 2));
+            maxChunkTokens = Math.max(MIN_RETRY_CHUNK_TOKENS, Math.floor(maxChunkTokens / 2));
             chunks = buildCompactInputChunks(input, maxChunkTokens);
             chunked = true;
         }

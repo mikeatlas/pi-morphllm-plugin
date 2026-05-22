@@ -76,18 +76,20 @@ test("withApiKeyFailover throws allKeysBlocked when every key auth-fails", async
 	);
 });
 
-test("withApiKeyFailover skips already blocked keys", async () => {
+test("withApiKeyFailover skips rate-limited keys", async () => {
 	const apiKeys = await import(`../extensions/morph/api-keys.js?${Date.now()}-${Math.random()}`);
 	const mod = await loadRetryModule();
 	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-retry-"));
 	const config = {
 		apiKeys: ["blocked-key", "good-key"],
 		apiKeyStatePath: path.join(tempDir, "state.json"),
-		invalidApiKeyCooldownMs: 14 * 24 * 60 * 60 * 1000,
+		rateLimitCooldownMs: 60_000,
 	};
-	apiKeys.markApiKeyInvalid("blocked-key", "401 unauthorized", {
+	const rateLimitError: any = new Error("429 rate limit");
+	rateLimitError.status = 429;
+	apiKeys.markApiKeyRateLimited("blocked-key", rateLimitError, {
 		statePath: config.apiKeyStatePath,
-		cooldownMs: config.invalidApiKeyCooldownMs,
+		cooldownMs: config.rateLimitCooldownMs,
 	});
 	const clients = makeClients({
 		"blocked-key": async () => {
@@ -99,6 +101,31 @@ test("withApiKeyFailover skips already blocked keys", async () => {
 	try {
 		const result = await mod.withApiKeyFailover(config, clients, "morph", { toolLabel: "Morph test" }, async ({ client }) => client.run());
 		assert.deepEqual(result.attempted, ["good-key"]);
+	} finally {
+		await rm(tempDir, { recursive: true, force: true });
+	}
+});
+
+test("withApiKeyFailover can stop after first auth error for fast fallback", async () => {
+	const mod = await loadRetryModule();
+	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-retry-"));
+	const config = {
+		apiKeys: ["bad-key", "good-key"],
+		apiKeyStatePath: path.join(tempDir, "state.json"),
+		invalidApiKeyCooldownMs: 14 * 24 * 60 * 60 * 1000,
+	};
+	const clients = makeClients({
+		"bad-key": async () => {
+			throw new Error("401 Unauthorized");
+		},
+		"good-key": async () => ({ ok: true }),
+	});
+
+	try {
+		await assert.rejects(
+			() => mod.withApiKeyFailover(config, clients, "morph", { toolLabel: "Morph test", maxAttempts: 1, stopOnAuthError: true }, async ({ client }) => client.run()),
+			(error: any) => error?.allKeysBlocked === true && error?.attemptedApiKeys?.length === 1,
+		);
 	} finally {
 		await rm(tempDir, { recursive: true, force: true });
 	}

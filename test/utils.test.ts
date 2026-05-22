@@ -46,12 +46,28 @@ test("formatWarpGrepResult renders valid contexts", () => {
 	assert.match(output, /<file path="src\/index.ts"/);
 });
 
+test("formatWarpGrepResult normalizes alternate context shapes", () => {
+	const output = formatWarpGrepResult({
+		success: true,
+		contexts: [
+			{ path: "src/one.ts", snippet: "export const one = 1;", lineRange: "7-9" },
+			{ filename: "src/two.ts", text: "export const two = 2;", range: { start: 3, end: 4 } },
+		],
+	});
+
+	assert.match(output, /src\/one\.ts:7-9/);
+	assert.match(output, /src\/two\.ts:3-4/);
+	assert.match(output, /<file path="src\/one.ts" lines="7-9">/);
+	assert.match(output, /<file path="src\/two.ts" lines="3-4">/);
+});
+
 test("buildMorphSystemRoutingHint includes routing modes and fallback guidance", () => {
 	const hint = buildMorphSystemRoutingHint({
 		apiKey: "sk-test",
 		fastApplyEnabled: true,
 		warpgrepEnabled: true,
 		warpgrepGithubEnabled: true,
+		contextResearchEnabled: true,
 		allowReadonlyAgents: false,
 		routing: {
 			editMode: "force",
@@ -61,13 +77,17 @@ test("buildMorphSystemRoutingHint includes routing modes and fallback guidance",
 		},
 	});
 
-	assert.match(hint, /This plugin adds Morph-powered tools for existing-file editing, local codebase search, public GitHub source search, browser URL testing, PR preview testing, and session compaction/);
+	assert.match(hint, /This plugin adds Morph-powered tools for existing-file editing, distilled context research, local codebase search, public GitHub source search, browser URL testing, PR preview testing, and session compaction/);
+	assert.match(hint, /morph_context_research for broad audits\/explanations\/planning/);
+	assert.match(hint, /mode="brief" for quick explanations/);
+	assert.match(hint, /mode="evidence" when the user asks for proof/);
+	assert.match(hint, /mode="deep" for complex cross-file debugging/);
 	assert.match(hint, /morph_fastapply for non-trivial existing-file edits/);
-	assert.match(hint, /warpgrep_codebase_search for local codebase questions/);
+	assert.match(hint, /warpgrep_codebase_search for quick local codebase location questions/);
 	assert.match(hint, /warpgrep_github_search for public GitHub source questions/);
-	assert.match(hint, /Always read the target file before choosing between native edit and morph_fastapply; for non-trivial existing-file edits/);
-	assert.match(hint, /Use native edit only for tiny exact one-block replacements/);
-	assert.match(hint, /Use morph_fastapply for non-trivial existing-file edits after preparing 1-3 exact marker-wrapped anchor snippets/);
+	assert.match(hint, /Edit workflow: read the target file first/);
+	assert.match(hint, /native edit for tiny exact replacements/);
+	assert.match(hint, /morph_fastapply for non-trivial existing-file edits with 1-3 marker-wrapped anchors/);
 	assert.match(hint, /strongest morph_fastapply-first guidance/);
 	assert.match(hint, /Never call morph_fastapply with feature-level intent alone/);
 	assert.match(hint, /Strongly prefer warpgrep_codebase_search/);
@@ -86,6 +106,17 @@ test("buildToolRuntimeNotes includes routing mode and fallback guidance", () => 
 	assert.match(notes.join("\n"), /strongest warpgrep_codebase_search guidance/);
 	assert.match(notes.join("\n"), /native search tools remain available/);
 	assert.match(notes.join("\n"), /Fallback: use bash with rg/);
+});
+
+test("buildToolRuntimeNotes documents context research mode selection", () => {
+	const notes = buildToolRuntimeNotes("morph_context_research", {
+		apiKey: "sk-test",
+		routing: { fallbackToNativeTools: true },
+	});
+	const joined = notes.join("\n");
+	assert.match(joined, /brief for quick explanations/);
+	assert.match(joined, /evidence for proof/);
+	assert.match(joined, /deep for complex debugging/);
 });
 
 test("buildToolRuntimeNotes documents Morph tool selection guidance", () => {
