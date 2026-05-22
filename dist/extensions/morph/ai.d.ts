@@ -1,6 +1,7 @@
 declare const DEFAULT_FAST_MODEL_BASE_URL = "https://api.morphllm.com/v1";
-declare const DEFAULT_FAST_MODEL = "morph-dsv4flash";
-declare const DEFAULT_FAST_MODEL_TIMEOUT_MS = 8000;
+declare const DEFAULT_FAST_MODEL = "morph-qwen36-27b";
+declare const DEFAULT_FAST_MODEL_FALLBACKS: string[];
+declare const DEFAULT_FAST_MODEL_TIMEOUT_MS = 30000;
 export declare function classifyAssistantErrorWithFastModel(config: any, clients: any, messageText: any): Promise<{
     category: any;
     isContextOverflow: boolean;
@@ -30,4 +31,4 @@ export declare function distillContextResearchWithFastModel(config: any, clients
     recommendedReads: any;
     confidence: number;
 }>;
-export { DEFAULT_FAST_MODEL, DEFAULT_FAST_MODEL_BASE_URL, DEFAULT_FAST_MODEL_TIMEOUT_MS, };
+export { DEFAULT_FAST_MODEL, DEFAULT_FAST_MODEL_FALLBACKS, DEFAULT_FAST_MODEL_BASE_URL, DEFAULT_FAST_MODEL_TIMEOUT_MS, };

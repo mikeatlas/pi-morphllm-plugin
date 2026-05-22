@@ -60,6 +60,7 @@ export declare function getMorphConfig(cwd?: string): {
     fastModel: {
         enabled: boolean;
         model: any;
+        fallbackModels: any;
         baseUrl: any;
         timeoutMs: any;
         errorClassifierEnabled: boolean;

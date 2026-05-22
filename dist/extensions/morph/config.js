@@ -180,8 +180,9 @@ function buildDefaultJsonConfig() {
         },
         fastModel: {
             enabled: true,
-            model: "morph-dsv4flash",
-            timeoutMs: 8000,
+            model: "morph-qwen36-27b",
+            fallbackModels: ["morph-qwen35-397b"],
+            timeoutMs: 30000,
             errorClassifierEnabled: true,
             errorClassifierConfidenceThreshold: 0.8,
             smartContinuationEnabled: true,
@@ -310,11 +311,14 @@ export function getMorphConfig(cwd = process.cwd()) {
             enabled: parseBoolValue(fastModel.enabled, true),
             model: typeof fastModel.model === "string" && fastModel.model.trim().length > 0
                 ? fastModel.model.trim()
-                : "morph-dsv4flash",
+                : "morph-qwen36-27b",
+            fallbackModels: Array.isArray(fastModel.fallbackModels)
+                ? fastModel.fallbackModels.map((item) => String(item || "").trim()).filter(Boolean)
+                : ["morph-qwen35-397b"],
             baseUrl: trimTrailingSlash(typeof fastModel.baseUrl === "string" && fastModel.baseUrl.trim().length > 0
                 ? fastModel.baseUrl.trim()
                 : "https://api.morphllm.com/v1"),
-            timeoutMs: parseNumberValue(fastModel.timeoutMs, 8000),
+            timeoutMs: parseNumberValue(fastModel.timeoutMs, 30000),
             errorClassifierEnabled: parseBoolValue(fastModel.errorClassifierEnabled, true),
             errorClassifierConfidenceThreshold: parseNumberValue(fastModel.errorClassifierConfidenceThreshold, 0.8),
             smartContinuationEnabled: parseBoolValue(fastModel.smartContinuationEnabled, true),

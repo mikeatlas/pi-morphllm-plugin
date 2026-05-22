@@ -122,7 +122,9 @@ test("prefers global ~/.pi/agent/morph.json over project files", async () => {
 		assert.ok(config.apiKeyStatePath.endsWith(path.join(".pi", "agent", "morph-api-keys.json")) || config.apiKeyStatePath.includes("pi-morph-api-keys-"));
 		assert.equal(config.statsDashboard.retentionDays, 30);
 		assert.equal(config.fastModel.enabled, true);
-		assert.equal(config.fastModel.model, "morph-dsv4flash");
+		assert.equal(config.fastModel.model, "morph-qwen36-27b");
+		assert.deepEqual(config.fastModel.fallbackModels, ["morph-qwen35-397b"]);
+		assert.equal(config.fastModel.timeoutMs, 30000);
 		assert.equal(config.fastModel.errorClassifierEnabled, true);
 		assert.equal(config.fastModel.smartContinuationEnabled, true);
 		assert.equal(config.fastModel.repairSuggestionsEnabled, true);
@@ -484,6 +486,7 @@ test("fastModel config is parsed from JSON config", async () => {
 			fastModel: {
 				enabled: true,
 				model: "morph-qwen35-397b",
+				fallbackModels: ["morph-qwen36-27b"],
 				baseUrl: "https://api.example.test/v1/",
 				timeoutMs: 12000,
 				errorClassifierEnabled: false,
@@ -504,6 +507,7 @@ test("fastModel config is parsed from JSON config", async () => {
 		const config = await loadConfig(tempDir);
 		assert.equal(config.fastModel.enabled, true);
 		assert.equal(config.fastModel.model, "morph-qwen35-397b");
+		assert.deepEqual(config.fastModel.fallbackModels, ["morph-qwen36-27b"]);
 		assert.equal(config.fastModel.baseUrl, "https://api.example.test/v1");
 		assert.equal(config.fastModel.timeoutMs, 12000);
 		assert.equal(config.fastModel.errorClassifierEnabled, false);

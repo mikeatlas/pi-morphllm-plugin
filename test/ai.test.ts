@@ -11,7 +11,7 @@ test("Fast Model helpers call the OpenAI-compatible chat completions endpoint", 
 	globalThis.fetch = (async (url, options) => {
 		calls.push({ url: String(url), options });
 		const body = JSON.parse(String(options?.body || "{}"));
-		assert.equal(body.model, "morph-dsv4flash");
+		assert.equal(body.model, "morph-qwen36-27b");
 		assert.equal(body.temperature, 0);
 		assert.equal(body.response_format.type, "json_schema");
 		assert.equal(body.response_format.json_schema.strict, true);
@@ -97,6 +97,57 @@ test("Fast Model helpers honor custom baseUrl without duplicating slashes", asyn
 
 		assert.equal(calledUrl, "https://fast.example.test/v1/chat/completions");
 		assert.equal(result.isContextOverflow, true);
+	} finally {
+		globalThis.fetch = previousFetch;
+	}
+});
+
+test("Fast Model helpers retry fallback models on transient model failure", async () => {
+	const previousFetch = globalThis.fetch;
+	const models: string[] = [];
+	globalThis.fetch = (async (_url, options) => {
+		const body = JSON.parse(String(options?.body || "{}"));
+		models.push(body.model);
+		if (body.model === "broken-model") {
+			return { ok: false, status: 502, statusText: "Bad Gateway", async json() { return {}; } };
+		}
+		return {
+			ok: true,
+			async json() {
+				return {
+					choices: [
+						{
+							message: {
+								content: JSON.stringify({
+									directAnswer: "Use the fallback model result.",
+									mechanism: "The first model failed with a transient server error.",
+									files: [{ path: "src/auth.ts", why: "Fallback grounded file." }],
+									evidence: [{ path: "src/auth.ts", fact: "Defines rotateKey." }],
+									risks: [],
+									recommendedReads: [{ path: "src/auth.ts", why: "Read before editing." }],
+									confidence: 0.86,
+								}),
+							},
+						},
+					],
+				};
+			},
+		};
+	}) as any;
+
+	try {
+		const { distillContextResearchWithFastModel } = await loadAiModule();
+		const result = await distillContextResearchWithFastModel(
+			{ fastModel: { enabled: true, model: "broken-model", fallbackModels: ["morph-qwen36-27b"] }, apiKeys: ["fast-key"] },
+			{ selectApiKey: () => "fast-key" },
+			{
+				question: "Where is auth key rotation?",
+				contexts: [{ file: "src/auth.ts", lines: [[1, 5]], content: "export function rotateKey() { return true; }" }],
+			},
+		);
+
+		assert.deepEqual(models, ["broken-model", "morph-qwen36-27b"]);
+		assert.equal(result.directAnswer, "Use the fallback model result.");
 	} finally {
 		globalThis.fetch = previousFetch;
 	}

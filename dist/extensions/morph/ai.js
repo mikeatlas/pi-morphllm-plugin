@@ -1,7 +1,8 @@
 import { isApiKeyBlocked, isAuthError, isRateLimitError, markApiKeyInvalid, markApiKeyRateLimited } from "./api-keys.js";
 const DEFAULT_FAST_MODEL_BASE_URL = "https://api.morphllm.com/v1";
-const DEFAULT_FAST_MODEL = "morph-dsv4flash";
-const DEFAULT_FAST_MODEL_TIMEOUT_MS = 8000;
+const DEFAULT_FAST_MODEL = "morph-qwen36-27b";
+const DEFAULT_FAST_MODEL_FALLBACKS = ["morph-qwen35-397b"];
+const DEFAULT_FAST_MODEL_TIMEOUT_MS = 30000;
 const DEFAULT_CLASSIFIER_CONFIDENCE = 0.8;
 const DEFAULT_SMART_CONTINUATION_MAX_CHARS = 600;
 function isEnabled(value) {
@@ -9,11 +10,16 @@ function isEnabled(value) {
 }
 function resolveFastModelConfig(config) {
     const fastModel = config.fastModel || {};
+    const model = typeof fastModel.model === "string" && fastModel.model.trim()
+        ? fastModel.model.trim()
+        : DEFAULT_FAST_MODEL;
+    const fallbackModels = Array.isArray(fastModel.fallbackModels)
+        ? fastModel.fallbackModels.map((item) => String(item || "").trim()).filter(Boolean)
+        : DEFAULT_FAST_MODEL_FALLBACKS;
     return {
         enabled: isEnabled(fastModel.enabled),
-        model: typeof fastModel.model === "string" && fastModel.model.trim()
-            ? fastModel.model.trim()
-            : DEFAULT_FAST_MODEL,
+        model,
+        models: [...new Set([model, ...fallbackModels])],
         baseUrl: trimTrailingSlash((typeof fastModel.baseUrl === "string" && fastModel.baseUrl.trim())
             ? fastModel.baseUrl.trim()
             : DEFAULT_FAST_MODEL_BASE_URL),
@@ -50,7 +56,7 @@ function getOrderedFastModelApiKeys(config, clients) {
         keys.push(config.apiKey.trim());
     return [...new Set(keys)].filter((key) => !isApiKeyBlocked(key, { statePath: config.apiKeyStatePath }));
 }
-async function fetchFastModelJSON(fastModel, apiKey, payload, schema) {
+async function fetchFastModelJSON(fastModel, apiKey, payload, schema, model = fastModel.model) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), fastModel.timeoutMs);
     try {
@@ -61,7 +67,7 @@ async function fetchFastModelJSON(fastModel, apiKey, payload, schema) {
                 "Content-Type": "application/json",
             },
             body: JSON.stringify({
-                model: fastModel.model,
+                model,
                 temperature: 0,
                 messages: payload.messages,
                 response_format: {
@@ -78,6 +84,7 @@ async function fetchFastModelJSON(fastModel, apiKey, payload, schema) {
         if (!response.ok) {
             const error = new Error(`Fast Model request failed with HTTP ${response.status}`);
             error.status = response.status;
+            error.model = model;
             error.response = response;
             throw error;
         }
@@ -91,6 +98,14 @@ async function fetchFastModelJSON(fastModel, apiKey, payload, schema) {
         clearTimeout(timeout);
     }
 }
+function isFastModelRetryableError(error) {
+    const status = error?.status;
+    if (status === 408 || status === 409 || status === 425 || status === 429)
+        return true;
+    if (typeof status === "number" && status >= 500)
+        return true;
+    return error?.name === "AbortError" || /timeout|aborted|network|fetch failed/i.test(error?.message || "");
+}
 async function requestFastModelJSON(config, clients, payload, schema) {
     const fastModel = resolveFastModelConfig(config);
     if (!fastModel.enabled)
@@ -98,31 +113,35 @@ async function requestFastModelJSON(config, clients, payload, schema) {
     const runningUnderNodeTest = process.env.npm_lifecycle_event === "test" || process.env.NODE_TEST_CONTEXT;
     const shouldMutateKeyState = (globalThis.__PI_MORPH_TEST_CLIENTS__ || runningUnderNodeTest) ? config.mutateApiKeyStateInTests === true : true;
     for (const apiKey of getOrderedFastModelApiKeys(config, clients)) {
-        try {
-            return await fetchFastModelJSON(fastModel, apiKey, payload, schema);
-        }
-        catch (error) {
-            if (isAuthError(error)) {
-                if (shouldMutateKeyState) {
-                    markApiKeyInvalid(apiKey, error instanceof Error ? error.message : String(error), {
-                        statePath: config.apiKeyStatePath,
-                        cooldownMs: config.invalidApiKeyCooldownMs,
-                        apiKeyFile: config.apiKeyFile,
-                        invalidApiKeyFile: config.invalidApiKeyFile,
-                    });
-                }
-                continue;
+        for (const model of fastModel.models) {
+            try {
+                return await fetchFastModelJSON(fastModel, apiKey, payload, schema, model);
             }
-            if (isRateLimitError(error)) {
-                if (shouldMutateKeyState) {
-                    markApiKeyRateLimited(apiKey, error, {
-                        statePath: config.apiKeyStatePath,
-                        cooldownMs: config.rateLimitCooldownMs,
-                    });
+            catch (error) {
+                if (isAuthError(error)) {
+                    if (shouldMutateKeyState) {
+                        markApiKeyInvalid(apiKey, error instanceof Error ? error.message : String(error), {
+                            statePath: config.apiKeyStatePath,
+                            cooldownMs: config.invalidApiKeyCooldownMs,
+                            apiKeyFile: config.apiKeyFile,
+                            invalidApiKeyFile: config.invalidApiKeyFile,
+                        });
+                    }
+                    break;
                 }
-                continue;
+                if (isRateLimitError(error)) {
+                    if (shouldMutateKeyState) {
+                        markApiKeyRateLimited(apiKey, error, {
+                            statePath: config.apiKeyStatePath,
+                            cooldownMs: config.rateLimitCooldownMs,
+                        });
+                    }
+                    break;
+                }
+                if (isFastModelRetryableError(error))
+                    continue;
+                return null;
             }
-            return null;
         }
     }
     return null;
@@ -429,4 +448,4 @@ export async function distillContextResearchWithFastModel(config, clients, paylo
         confidence: Number.isFinite(result.confidence) ? Math.max(0, Math.min(1, result.confidence)) : 0,
     };
 }
-export { DEFAULT_FAST_MODEL, DEFAULT_FAST_MODEL_BASE_URL, DEFAULT_FAST_MODEL_TIMEOUT_MS, };
+export { DEFAULT_FAST_MODEL, DEFAULT_FAST_MODEL_FALLBACKS, DEFAULT_FAST_MODEL_BASE_URL, DEFAULT_FAST_MODEL_TIMEOUT_MS, };

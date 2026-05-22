@@ -242,9 +242,10 @@ Example config:
     "retentionDays": 30
   },
   "fastModel": {
-    "enabled": false,
-    "model": "morph-dsv4flash",
-    "timeoutMs": 8000,
+    "enabled": true,
+    "model": "morph-qwen36-27b",
+    "fallbackModels": ["morph-qwen35-397b"],
+    "timeoutMs": 30000,
     "errorClassifierEnabled": true,
     "errorClassifierConfidenceThreshold": 0.8,
     "smartContinuationEnabled": true,
@@ -360,9 +361,10 @@ Runtime config lives inside `morph.json`:
 | `browserRecordingTimeoutMs` | `300000` | Direct URL recording processing timeout after task completion. |
 | `previewBrowserTimeoutMs` | `300000` | PR preview browser automation and recording timeout. |
 | `fastModel.enabled` | `true` | Enables OpenAI-compatible Morph Fast Model helpers for conservative error classification, smarter auto-compact continuation prompts, context research distillation, and tool repair suggestions. |
-| `fastModel.model` | `morph-dsv4flash` | Fast Model name used by the AI helper calls; can be changed in `morph.json`. |
+| `fastModel.model` | `morph-qwen36-27b` | Fast Model name used by the AI helper calls; can be changed in `morph.json`. |
+| `fastModel.fallbackModels` | `["morph-qwen35-397b"]` | Backup Fast Models tried after transient model failures such as timeouts or 5xx responses. |
 | `fastModel.baseUrl` | `https://api.morphllm.com/v1` | Optional OpenAI-compatible Fast Model endpoint override; omit it to use Morph's default. |
-| `fastModel.timeoutMs` | `8000` | Timeout for Fast Model helper calls. |
+| `fastModel.timeoutMs` | `30000` | Timeout for Fast Model helper calls. |
 | `fastModel.errorClassifierEnabled` | `true` | Lets Fast Model classify unfamiliar assistant errors as context overflow before triggering auto-compact. |
 | `fastModel.errorClassifierConfidenceThreshold` | `0.8` | Minimum confidence required before AI-classified context overflow triggers auto-compact. |
 | `fastModel.smartContinuationEnabled` | `true` | Lets Fast Model create a bounded follow-up prompt from compact summary and recent messages after auto-compact. |
