@@ -1,0 +1,15 @@
+import { ProxyAgent } from "undici";
+export declare const DEFAULT_PROXY_STATE_PATH: string;
+export declare const DEFAULT_PROXY_FAILURE_COOLDOWN_MS: number;
+export declare function normalizeProxyUrl(value: any): string;
+export declare function loadProxyUrlsFromFile(proxyFilePath: any): string[];
+export declare function getMaskedProxyUrl(proxyUrl: any): string;
+export declare function readProxyState(statePath?: string): any;
+export declare function writeProxyState(state: any, statePath?: string): void;
+export declare function isProxyError(error: any): boolean;
+export declare function markProxyFailed(proxyUrl: any, error: any, options?: any): any;
+export declare function clearProxyFailure(proxyUrl: any, options?: any): any;
+export declare function isProxyBlocked(proxyUrl: any, options?: any): boolean;
+export declare function createProxyDispatcher(proxyUrl: any): ProxyAgent;
+export declare function createProxiedFetch(proxyUrl: any, baseFetch?: typeof fetch): typeof fetch;
+export declare function withProxyEnvironment(proxyUrl: any, callback: any): Promise<any>;

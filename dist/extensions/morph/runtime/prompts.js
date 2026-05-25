@@ -76,6 +76,7 @@ export function queueProfileCommandIntake(pi, mode) {
     try {
         pi.sendUserMessage(buildMorphProfileCommandPrompt(mode), {
             deliverAs: "followUp",
+            streamingBehavior: "followUp",
             triggerTurn: true,
         });
         return true;

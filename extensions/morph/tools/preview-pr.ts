@@ -1,6 +1,8 @@
 import { Type } from "typebox";
 import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
+import { withProxyEnvironment } from "../proxy.js";
 import { errorResult, renderMorphCall, renderMorphResult, textResult } from "../result.js";
+import { suppressMorphSdkNoise } from "./warpgrep.js";
 import { appendRuntimeNotes, buildToolRuntimeNotes } from "../utils.js";
 import {
 	buildCheckRunText,
@@ -117,9 +119,10 @@ export function buildMorphGlancePrTool(config, clients) {
 			let activeClient = null;
 
 			try {
-				await withApiKeyFailover(config, clients, "morph", { toolLabel: "Morph preview testing" }, async ({ client, apiKey }) => {
+				await withApiKeyFailover(config, clients, "morph", { toolLabel: "Morph preview testing" }, async ({ client, apiKey, proxyUrl }) => {
 					activeApiKey = apiKey;
 					activeClient = client;
+					return withProxyEnvironment(proxyUrl, async () => suppressMorphSdkNoise(async () => {
 					pr = await client.github.pullRequests.get({
 						owner: params.owner,
 						repo: params.repo,
@@ -174,6 +177,7 @@ export function buildMorphGlancePrTool(config, clients) {
 							webp = null;
 						}
 					}
+					}));
 				});
 			} catch (error) {
 				if (error?.allKeysBlocked) {

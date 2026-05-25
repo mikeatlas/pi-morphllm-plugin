@@ -6,9 +6,21 @@ import { Type } from "typebox";
 import { fetchGitHubRepoSuggestions, formatPublicRepoResolutionFailure, lookupGitHubRepository, resolvePublicRepoLocator, } from "../github.js";
 import { distillContextResearchWithFastModel } from "../ai.js";
 import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
+import { withProxyEnvironment } from "../proxy.js";
 import { readFile } from "../paths.js";
 import { errorResult, renderMorphCall, summarizeResultText, textResult } from "../result.js";
-import { appendRuntimeNotes, buildToolRuntimeNotes, formatLineRanges, formatWarpGrepStep, normalizeLineRanges, normalizeWarpGrepContexts, } from "../utils.js";
+import { appendRuntimeNotes, buildToolRuntimeNotes, formatLineRanges, normalizeLineRanges, normalizeWarpGrepContexts, } from "../utils.js";
+function buildWarpGrepFailureError(rawError) {
+    const text = String(rawError || "WarpGrep failed");
+    const error = new Error(text);
+    if (/401|403|unauthorized|forbidden|invalid api key|authentication/i.test(text)) {
+        error.status = /403|forbidden/i.test(text) ? 403 : 401;
+    }
+    if (/429|rate limit|too many requests|quota exceeded/i.test(text)) {
+        error.status = 429;
+    }
+    return error;
+}
 /* ─── Helpers ─── */
 const execFileAsync = promisify(execFile);
 const DEFAULT_EXCLUDED_DIRS = new Set([".git", "node_modules", "dist-test", "coverage", ".serena"]);
@@ -162,25 +174,27 @@ async function collectWarpGrepContexts(config, clients, options, ctx, onUpdate, 
     signal?.throwIfAborted();
     const timeoutMs = config.warpGrepTimeoutMs || 60000;
     const collectWithFailover = async () => {
-        const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: options.scope === "github" ? "WarpGrep GitHub" : "WarpGrep", maxAttempts: config.warpGrepMaxKeyAttempts || 5 }, async ({ client, apiKey }) => {
-            const stream = options.scope === "github"
-                ? client.searchGitHub({ searchTerm: options.question, github: options.repository, branch: options.branch, streamSteps: true })
-                : client.execute({ searchTerm: options.question, repoRoot: ctx.cwd, streamSteps: true });
-            let result;
-            for (;;) {
-                signal?.throwIfAborted();
-                const next = await stream.next();
-                if (next.done) {
-                    result = next.value;
-                    break;
+        const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: options.scope === "github" ? "WarpGrep GitHub" : "WarpGrep", maxAttempts: config.warpGrepMaxKeyAttempts || 5 }, async ({ client, apiKey, proxyUrl }) => {
+            return withProxyEnvironment(proxyUrl, async () => {
+                const stream = options.scope === "github"
+                    ? client.searchGitHub({ searchTerm: options.question, github: options.repository, branch: options.branch, streamSteps: false })
+                    : client.execute({ searchTerm: options.question, repoRoot: ctx.cwd, streamSteps: false });
+                let result;
+                for (;;) {
+                    signal?.throwIfAborted();
+                    const next = await stream.next();
+                    if (next.done) {
+                        result = next.value;
+                        break;
+                    }
                 }
-                onUpdate?.(textResult(formatWarpGrepStep(next.value), { provider: "morph", apiKey, streaming: true }));
-            }
-            return result;
+                if (!result?.success) {
+                    throw buildWarpGrepFailureError(result?.error || result?.reason || "WarpGrep failed");
+                }
+                return result;
+            });
         });
         const result = failover.result;
-        if (!result?.success)
-            return { contexts: [], reason: result?.error || "remote research returned no success result", apiKey: failover.apiKey };
         return { contexts: normalizeWarpGrepContexts(result.contexts), apiKey: failover.apiKey };
     };
     return Promise.race([
@@ -535,7 +549,11 @@ export function buildMorphContextResearchTool(config, clients) {
             catch (error) {
                 if (signal?.aborted)
                     throw signal.reason || new Error("aborted");
-                fallbackReason = error?.allKeysBlocked ? getBlockedApiKeyMessage("Morph Context Research") : error?.message || String(error);
+                fallbackReason = error?.allKeysBlocked
+                    ? getBlockedApiKeyMessage("Morph Context Research")
+                    : error?.status === 401 || error?.status === 403
+                        ? "WarpGrep authentication failed; continuing with local fallback evidence"
+                        : error?.message || String(error);
                 steps.push(`Remote research collection failed: ${fallbackReason}`);
             }
             const minimumContextCount = getMinimumUsefulContextCount(options);

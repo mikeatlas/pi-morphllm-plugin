@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -38,9 +38,15 @@ test("packed package can import package entrypoint", async () => {
 	const cwd = new URL("../..", import.meta.url);
 	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-pack-test-"));
 	try {
-		const { stdout } = await execFileAsync("npm", ["pack", "--pack-destination", tempDir], { cwd });
-		const tarball = stdout.trim().split(/\r?\n/).filter(Boolean).at(-1);
-		assert.ok(tarball, "npm pack should print tarball name");
+		const npmCache = path.join(tempDir, "npm-cache");
+		const { stdout } = await execFileAsync("npm", ["pack", "--pack-destination", tempDir], {
+			cwd,
+			env: { ...process.env, npm_config_cache: process.env.npm_config_cache || npmCache },
+		});
+		const tarball =
+			stdout.trim().split(/\r?\n/).filter(Boolean).at(-1) ||
+			(await readdir(tempDir)).find((entry) => entry.endsWith(".tgz"));
+		assert.ok(tarball, "npm pack should create a tarball");
 		await execFileAsync("tar", ["-xzf", path.join(tempDir, tarball), "-C", tempDir]);
 		const { stdout: contents } = await execFileAsync("tar", ["-tzf", path.join(tempDir, tarball)]);
 		assert.match(contents, /package\/dist\/extensions\/morph\/index\.js/);
@@ -63,7 +69,7 @@ test("package manifest includes publish-facing metadata", async () => {
 		pkg.repository.url,
 		"git+https://github.com/rickicode/pi-morphllm-plugin.git",
 	);
-	assert.equal(pkg.engines.node, ">=20");
+	assert.equal(pkg.engines.node, ">=20.18.1");
 });
 
 test("README documents file-based custom Morph base URL support", async () => {
@@ -106,7 +112,7 @@ test("README documents package-first Pi usage", async () => {
 	assert.match(readme, /Auth-path selection in this order/);
 	assert.match(readme, /Markdown report generation with per-subflow status, code-suspect hints, and next actions/);
 	assert.match(readme, /prompt-level Morph-first routing guidance without blocking native Pi tools/i);
-	assert.match(readme, /~\/\.pi\/agent\/morph\.json/);
+	assert.match(readme, /~\/\.pi\/morph\/morph\.json/);
 	assert.match(readme, /auto-creates that file on first runtime load/i);
 	assert.match(readme, /Installing the package alone does not create it/i);
 	assert.match(readme, /routing\.editMode/);

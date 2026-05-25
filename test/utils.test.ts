@@ -105,7 +105,7 @@ test("buildToolRuntimeNotes includes routing mode and fallback guidance", () => 
 
 	assert.match(notes.join("\n"), /strongest warpgrep_codebase_search guidance/);
 	assert.match(notes.join("\n"), /native search tools remain available/);
-	assert.match(notes.join("\n"), /Fallback: use bash with rg/);
+	assert.match(notes.join("\n"), /Fallback: use semble search if available, then bash with rg/);
 });
 
 test("buildToolRuntimeNotes documents context research mode selection", () => {

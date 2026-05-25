@@ -8,7 +8,7 @@ function sanitizeProfileText(value) {
 }
 
 function getDefaultProfileRegistryPath() {
-	return path.resolve(os.homedir(), ".pi/agent/morph-profiles.json");
+	return "~/.pi/morph/morph-profiles.json";
 }
 
 function normalizeProfileEntry(entry) {

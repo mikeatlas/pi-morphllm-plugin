@@ -1,7 +1,9 @@
 import { Type } from "typebox";
 import { resolveProfileExecution } from "../profiles.js";
 import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
+import { withProxyEnvironment } from "../proxy.js";
 import { errorResult, renderMorphCall, renderMorphResult, textResult } from "../result.js";
+import { suppressMorphSdkNoise } from "./warpgrep.js";
 import { appendRuntimeNotes, buildToolRuntimeNotes } from "../utils.js";
 import { buildRecordingSummaryLines, buildUrlExternalId, isLocalOrPrivateTarget, summarizeMorphTask, waitForMorphTaskCompletion, } from "./browser-shared.js";
 function buildClientUnavailableError(clients, fallbackHint) {
@@ -88,33 +90,35 @@ export function buildMorphBrowserUrlTool(config, clients) {
                 const failover = await withApiKeyFailover(config, clients, "morph", {
                     toolLabel: "Morph browser automation",
                     preferredApiKey: profileResolution.selectedApiKey || null,
-                }, async ({ client, apiKey }) => {
+                }, async ({ client, apiKey, proxyUrl }) => {
                     activeApiKey = apiKey;
-                    taskHandle = await client.browser.createTask({
-                        url: params.url,
-                        task: params.task,
-                        profileId: profileResolution.profile?.profileId || params.profileId,
-                        auth: params.auth,
-                        model: params.model || profileResolution.profile?.preferredModel || undefined,
-                        recordVideo,
-                        maxSteps: params.maxSteps,
-                        externalId,
-                    });
-                    taskResult = await waitForMorphTaskCompletion(taskHandle, config.browserTimeoutMs, pollInterval);
-                    const recordingId = taskResult?.recordingId || taskHandle?.recordingId;
-                    if (recordingId && recordVideo) {
-                        recording = await client.browser.waitForRecording(recordingId, {
-                            timeout: config.browserRecordingTimeoutMs,
-                            pollInterval,
+                    return withProxyEnvironment(proxyUrl, async () => suppressMorphSdkNoise(async () => {
+                        taskHandle = await client.browser.createTask({
+                            url: params.url,
+                            task: params.task,
+                            profileId: profileResolution.profile?.profileId || params.profileId,
+                            auth: params.auth,
+                            model: params.model || profileResolution.profile?.preferredModel || undefined,
+                            recordVideo,
+                            maxSteps: params.maxSteps,
+                            externalId,
                         });
-                        try {
-                            webp = await recording.getWebp({ maxSizeMb: 5 });
+                        taskResult = await waitForMorphTaskCompletion(taskHandle, config.browserTimeoutMs, pollInterval);
+                        const recordingId = taskResult?.recordingId || taskHandle?.recordingId;
+                        if (recordingId && recordVideo) {
+                            recording = await client.browser.waitForRecording(recordingId, {
+                                timeout: config.browserRecordingTimeoutMs,
+                                pollInterval,
+                            });
+                            try {
+                                webp = await recording.getWebp({ maxSizeMb: 5 });
+                            }
+                            catch {
+                                webp = null;
+                            }
                         }
-                        catch {
-                            webp = null;
-                        }
-                    }
-                    return { taskHandle, taskResult, recording, webp };
+                        return { taskHandle, taskResult, recording, webp };
+                    }));
                 });
                 taskHandle = failover.result.taskHandle;
                 taskResult = failover.result.taskResult;

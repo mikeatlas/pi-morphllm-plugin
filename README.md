@@ -199,19 +199,19 @@ Pi Morph uses JSON config files only.
 
 Config lookup order:
 
-- `~/.pi/agent/morph.json` as the default global Pi config
+- `~/.pi/morph/morph.json` as the default global Pi config
 - `.pi/morph.json` in the current project
 - `morph.config.json` in the current project
 
-The recommended setup is global config in `~/.pi/agent/morph.json`.
+The recommended setup is global config in `~/.pi/morph/morph.json`.
 Pi Morph auto-creates that file on first runtime load when no existing Morph config is found. Installing the package alone does not create it; the extension must actually be loaded by Pi.
 
 A repo example is available at `.pi/morph.json.example`.
 You can also create the global config manually:
 
 ```bash
-mkdir -p ~/.pi/agent
-cp .pi/morph.json.example ~/.pi/agent/morph.json
+mkdir -p ~/.pi/morph
+cp .pi/morph.json.example ~/.pi/morph/morph.json
 ```
 
 ### Single API key
@@ -233,10 +233,13 @@ Example config:
     "githubSearchMode": "force",
     "fallbackToNativeTools": true
   },
+  "statsDashboard": {
     "enabled": false,
     "host": "127.0.0.1",
     "port": 47631,
     "token": "",
+    "autoOpen": true,
+    "storagePath": "~/.pi/morph/morph-stats.jsonl",
     "retentionDays": 30
   },
   "fastModel": {
@@ -246,8 +249,7 @@ Example config:
     "timeoutMs": 30000,
     "errorClassifierEnabled": true,
     "errorClassifierConfidenceThreshold": 0.8,
-    "smartContinuationEnabled": true,
-    "smartContinuationMaxChars": 600,
+    "contextResearchDistillationEnabled": true,
     "repairSuggestionsEnabled": true
   },
   "compactContextThreshold": 0.85,
@@ -273,13 +275,21 @@ Example config:
 ### Multiple API keys
 
 Pi Morph also supports rotation across multiple Morph API keys.
-Set `apiKey` to `"multiple"`, point `apiKeyFile` at a text file, and choose an `apiKeyStrategy`.
+Set `apiKey` to `"multiple"`, put keys in the fixed `~/.pi/morph/morph.env` file, and choose an `apiKeyStrategy`.
 Only add `baseUrl` when you want to use a custom Morph-compatible endpoint.
+
+HTTP proxy support is separate from API-key rotation. Set `proxyEnabled` to `true` and put one HTTP(S) proxy per line in the fixed `~/.pi/morph/morp_proxy.txt` file. When enabled, Morph API-key calls use the selected proxy. Multiple proxies support `round-robin` or `random` via `proxyStrategy`. Blank lines and `#` comments are ignored. Failed proxies are written to `~/.pi/morph/morph-proxies.json`, skipped during their cooldown, and the same operation retries with the next available proxy when possible.
+
+Example `morp_proxy.txt`:
+
+```txt
+http://user:pass@38.154.203.95:5863/
+http://user:pass@proxy-2.example:5863/
+```
 
 ```json
 {
   "apiKey": "multiple",
-  "apiKeyFile": "~/.pi/agent/morph.env",
   "apiKeyStrategy": "round-robin"
 }
 ```
@@ -305,7 +315,7 @@ Supported strategies:
 
 Invalid-key failover and quarantine:
 
-- Auth failures such as `401`, `403`, `unauthorized`, `forbidden`, or `invalid api key` remove the failing key from `apiKeyFile` and append the original line to `morph-invalid.env`.
+- Auth failures such as `401`, `403`, `unauthorized`, `forbidden`, or `invalid api key` remove the failing key from fixed `~/.pi/morph/morph.env` and append the original line to `morph-invalid.env`.
 - Invalid keys are not written to `morph-api-keys.json`; that state file is only for temporary rate-limit cooldowns.
 - Same-call failover is built in: when one key fails authentication, Pi Morph retries the same operation with the next usable key in the configured list.
 - Preferred or sticky keys still run first when applicable, then fall through to the remaining keys on auth failure.
@@ -319,11 +329,14 @@ Runtime config lives inside `morph.json`:
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `apiKey` | none | Morph API key, or `multiple` to load keys from `apiKeyFile`. |
-| `apiKeyFile` | `~/.pi/agent/morph.env` | File containing Morph API keys when `apiKey` is `multiple`. |
+| `apiKey` | none | Morph API key, or `multiple` to load keys from fixed `~/.pi/morph/morph.env`. |
 | `apiKeyStrategy` | `round-robin` | API key selection strategy for multiple keys: `round-robin` or `random`. |
-| `apiKeyStatePath` | `~/.pi/agent/morph-api-keys.json` | Local state file used for temporary rate-limit cooldowns. Invalid auth keys are removed from `apiKeyFile` and archived instead of being tracked here. |
-| `invalidApiKeyCooldownMs` | `1209600000` | Cooldown window in milliseconds before an auth-failed key becomes eligible again; default is 14 days. |
+| `proxyEnabled` | `false` | Enables HTTP proxy routing for Morph API calls. |
+| `proxyStrategy` | `round-robin` | Proxy selection strategy when `~/.pi/morph/morp_proxy.txt` contains multiple proxies: `round-robin` or `random`. |
+| `proxyStatePath` | `~/.pi/morph/morph-proxies.json` | Local state file used for temporary failed-proxy cooldowns. |
+| `proxyFailureCooldownMs` | `600000` | Cooldown window in milliseconds before a failed proxy is retried; default is 10 minutes. |
+| `apiKeyStatePath` | `~/.pi/morph/morph-api-keys.json` | Local state file used for temporary rate-limit cooldowns. Invalid auth keys are removed from `~/.pi/morph/morph.env` and archived instead of being tracked here. |
+| `invalidApiKeyCooldownMs` | `Infinity` | Legacy compatibility field; confirmed auth-failed keys are now treated as permanently invalid and removed from the active pool instead of re-entering after a cooldown. |
 | `editEnabled` | `true` | Registers `morph_fastapply`. |
 | `warpgrepEnabled` | `true` | Registers `warpgrep_codebase_search`. |
 | `warpgrepGithubEnabled` | `true` | Registers `warpgrep_github_search`. |
@@ -335,7 +348,7 @@ Runtime config lives inside `morph.json`:
 | `previewPrEnabled` | `true` | Registers `morph_preview_test_pr` for PR-native preview testing. |
 | `autoCompactEnabled` | `true` | Enables Morph-first automatic compaction. |
 | `allowReadonlyAgents` | `false` | Allows Morph mutating tools in readonly agents when `true`. |
-| `profileRegistryPath` | `~/.pi/agent/morph-profiles.json` | Local sticky browser profile registry path. |
+| `profileRegistryPath` | `~/.pi/morph/morph-profiles.json` | Local sticky browser profile registry path. |
 | `routing.editMode` | `force` | Prompt-level Morph edit guidance mode: `prefer`, `strong`, or `force`. |
 | `routing.codebaseSearchMode` | `force` | Prompt-level local WarpGrep guidance mode: `prefer`, `strong`, or `force`. |
 | `routing.githubSearchMode` | `force` | Prompt-level public GitHub WarpGrep guidance mode: `prefer`, `strong`, or `force`. |
@@ -358,15 +371,14 @@ Runtime config lives inside `morph.json`:
 | `browserTimeoutMs` | `300000` | Direct URL browser task completion timeout. |
 | `browserRecordingTimeoutMs` | `300000` | Direct URL recording processing timeout after task completion. |
 | `previewBrowserTimeoutMs` | `300000` | PR preview browser automation and recording timeout. |
-| `fastModel.enabled` | `true` | Enables OpenAI-compatible Morph Fast Model helpers for conservative error classification, smarter auto-compact continuation prompts, context research distillation, and tool repair suggestions. |
+| `fastModel.enabled` | `true` | Master switch for OpenAI-compatible Morph Fast Model helpers. |
 | `fastModel.model` | `morph-qwen36-27b` | Fast Model name used by the AI helper calls; can be changed in `morph.json`. |
 | `fastModel.fallbackModels` | `["morph-qwen35-397b"]` | Backup Fast Models tried after transient model failures such as timeouts or 5xx responses. |
 | `fastModel.baseUrl` | `https://api.morphllm.com/v1` | Optional OpenAI-compatible Fast Model endpoint override; omit it to use Morph's default. |
 | `fastModel.timeoutMs` | `30000` | Timeout for Fast Model helper calls. |
 | `fastModel.errorClassifierEnabled` | `true` | Lets Fast Model classify unfamiliar assistant errors as context overflow before triggering auto-compact. |
 | `fastModel.errorClassifierConfidenceThreshold` | `0.8` | Minimum confidence required before AI-classified context overflow triggers auto-compact. |
-| `fastModel.smartContinuationEnabled` | `true` | Lets Fast Model create a bounded follow-up prompt from compact summary and recent messages after auto-compact. |
-| `fastModel.smartContinuationMaxChars` | `600` | Maximum length of the generated continuation prompt. |
+| `fastModel.contextResearchDistillationEnabled` | `true` | Lets Fast Model distill collected local code research into a structured answer with evidence and recommended reads. |
 | `fastModel.repairSuggestionsEnabled` | `true` | Adds Fast Model repair hints to selected tool failures such as `morph_fastapply` anchor errors. |
 
 Invalid routing mode strings automatically fall back to safe defaults:
@@ -419,9 +431,9 @@ Interactive-friendly behavior:
 Example `/morph_status` fields:
 
 - `Morph plugin version: 0.1.9`
-- `Morph config: ~/.pi/agent/morph.json`
+- `Morph config: ~/.pi/morph/morph.json`
 - `Morph API key: configured`
-- `Morph API key source: single key`, `3 keys (round-robin)`, or `key file: ~/.pi/agent/morph.env` depending on your configuration
+- `Morph API key source: single key`, `3 keys (round-robin)`, or `key file: ~/.pi/morph/morph.env` depending on your configuration
 - `Morph API live test: ok`, `failed (authentication error: ...)`, `failed (request timeout: ...)`, `failed (network/base URL error: ...)`, or `skipped (...)`
 - `Morph FastApply enabled: true`
 - `Preview PR enabled: true`
@@ -752,7 +764,7 @@ This package uses Pi extension hooks rather than command aliases alone.
 
 Clone the repository only if you want to work on the package itself.
 
-Copy `.pi/morph.json.example` to `.pi/morph.json` or create `~/.pi/agent/morph.json`, fill in `apiKey`, then run:
+Copy `.pi/morph.json.example` to `.pi/morph.json` or create `~/.pi/morph/morph.json`, fill in `apiKey`, then run:
 
 ```bash
 pi -e .
@@ -770,7 +782,7 @@ Useful development modes:
 - Set `baseUrl` or `baseApi` in JSON when you want a custom endpoint.
 - The package manifest in `package.json` allows Pi to auto-discover the extension, prompt resource, and skills.
 - Automatic config creation happens on first runtime load, not during `pi install`.
-- Automatic config creation only targets the global `~/.pi/agent/morph.json` path, never a project-local file by default.
+- Automatic config creation only targets the global `~/.pi/morph/morph.json` path, never a project-local file by default.
 
 ## Testing
 

@@ -1,7 +1,8 @@
 {
   "apiKey": "sk-...",
-  "apiKeyFile": "~/.pi/agent/morph.env",
   "apiKeyStrategy": "round-robin",
+  "proxyEnabled": false,
+  "proxyStrategy": "round-robin",
   "editEnabled": true,
   "warpgrepEnabled": true,
   "warpgrepGithubEnabled": true,
@@ -28,7 +29,7 @@
     "port": 47631,
     "token": "",
     "autoOpen": true,
-    "storagePath": "~/.pi/agent/morph-stats.jsonl",
+    "storagePath": "~/.pi/morph/morph-stats.jsonl",
     "retentionDays": 30
   },
   "fastModel": {
@@ -37,8 +38,7 @@
     "timeoutMs": 8000,
     "errorClassifierEnabled": true,
     "errorClassifierConfidenceThreshold": 0.8,
-    "smartContinuationEnabled": true,
-    "smartContinuationMaxChars": 600,
+    "contextResearchDistillationEnabled": true,
     "repairSuggestionsEnabled": true
   },
   "compactContextThreshold": 0.85,

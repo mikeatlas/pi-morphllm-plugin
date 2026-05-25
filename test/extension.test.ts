@@ -223,7 +223,7 @@ test("extension auto-creates global config on load when none exists", { skip: !!
 		const extension = await loadExtension();
 		const pi = createFakePi();
 		await extension(pi);
-		const configPath = path.join(tempHome, ".pi", "agent", "morph.json");
+		const configPath = path.join(tempHome, ".pi", "morph", "morph.json");
 		const raw = await readFile(configPath, "utf8");
 		const json = JSON.parse(raw);
 		assert.equal("baseUrl" in json, false);
@@ -546,9 +546,9 @@ test("morph_fastapply missing marker error gives actionable next steps", { skip:
 	const previousCwd = process.cwd();
 	process.env.HOME = tempHome;
 	process.chdir(tempCwd);
-	await mkdir(path.join(tempHome, ".pi", "agent"), { recursive: true });
+	await mkdir(path.join(tempHome, ".pi", "morph"), { recursive: true });
 	await writeFile(
-		path.join(tempHome, ".pi", "agent", "morph.json"),
+		path.join(tempHome, ".pi", "morph", "morph.json"),
 		`${JSON.stringify({ apiKey: "morph-test-key" }, null, 2)}\n`,
 		"utf8",
 	);
@@ -597,9 +597,9 @@ test("morph_fastapply allows tiny exact replacements without markers", { skip: !
 	const previousCwd = process.cwd();
 	process.env.HOME = tempHome;
 	process.chdir(tempCwd);
-	await mkdir(path.join(tempHome, ".pi", "agent"), { recursive: true });
+	await mkdir(path.join(tempHome, ".pi", "morph"), { recursive: true });
 	await writeFile(
-		path.join(tempHome, ".pi", "agent", "morph.json"),
+		path.join(tempHome, ".pi", "morph", "morph.json"),
 		`${JSON.stringify({ apiKey: "morph-test-key" }, null, 2)}\n`,
 		"utf8",
 	);
@@ -661,9 +661,9 @@ test("morph_fastapply treats non-boolean dry_run values as false", { skip: !!ext
 	const previousCwd = process.cwd();
 	process.env.HOME = tempHome;
 	process.chdir(tempCwd);
-	await mkdir(path.join(tempHome, ".pi", "agent"), { recursive: true });
+	await mkdir(path.join(tempHome, ".pi", "morph"), { recursive: true });
 	await writeFile(
-		path.join(tempHome, ".pi", "agent", "morph.json"),
+		path.join(tempHome, ".pi", "morph", "morph.json"),
 		`${JSON.stringify({ apiKey: "morph-test-key" }, null, 2)}\n`,
 		"utf8",
 	);
@@ -724,11 +724,13 @@ test("morph_fastapply appends Fast Model repair suggestions when enabled", { ski
 	const previousHome = process.env.HOME;
 	const previousCwd = process.cwd();
 	const previousFetch = globalThis.fetch;
+	const previousConsoleError = console.error;
+	const previousConsoleWarn = console.warn;
 	process.env.HOME = tempHome;
 	process.chdir(tempCwd);
-	await mkdir(path.join(tempHome, ".pi", "agent"), { recursive: true });
+	await mkdir(path.join(tempHome, ".pi", "morph"), { recursive: true });
 	await writeFile(
-		path.join(tempHome, ".pi", "agent", "morph.json"),
+		path.join(tempHome, ".pi", "morph", "morph.json"),
 		`${JSON.stringify({
 			apiKey: "morph-test-key",
 			fastModel: {
@@ -745,6 +747,15 @@ test("morph_fastapply appends Fast Model repair suggestions when enabled", { ski
 		"utf8",
 	);
 	const fetchBodies = [];
+	const consoleNoise = [];
+	console.error = (...args) => {
+		consoleNoise.push(args.map((arg) => String(typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
+		return previousConsoleError(...args);
+	};
+	console.warn = (...args) => {
+		consoleNoise.push(args.map((arg) => String(typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
+		return previousConsoleWarn(...args);
+	};
 	globalThis.fetch = (async (_url, options) => {
 		const body = JSON.parse(String(options?.body || "{}"));
 		fetchBodies.push(body);
@@ -796,7 +807,10 @@ test("morph_fastapply appends Fast Model repair suggestions when enabled", { ski
 		assert.equal(fetchBodies[0].response_format.json_schema.name, "tool_repair_suggestion");
 		assert.match(result.content[0].text, /AI repair suggestion/);
 		assert.match(result.content[0].text, /retry with exact marker-wrapped anchors/);
+		assert.equal(consoleNoise.some((line) => /model_call_error|processAgentResult failed|Morph API call failed on turn/i.test(line)), false);
 	} finally {
+		console.error = previousConsoleError;
+		console.warn = previousConsoleWarn;
 		globalThis.fetch = previousFetch;
 		process.chdir(previousCwd);
 		if (previousHome === undefined) delete process.env.HOME;
@@ -831,7 +845,7 @@ test("Fast Model helpers ignore unresolved multiple API-key sentinel", { skip: !
 	}
 });
 
-test("morph_test_keys reports per-key progress", { skip: !!extensionModuleLoadError }, async () => {
+test("morph_test_keys reports per-key progress and restores healthy archived keys", { skip: !!extensionModuleLoadError }, async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
 	const previousHome = process.env.HOME;
@@ -839,12 +853,32 @@ test("morph_test_keys reports per-key progress", { skip: !!extensionModuleLoadEr
 	const previousClients = globalThis.__PI_MORPH_TEST_CLIENTS__;
 	process.env.HOME = tempHome;
 	process.chdir(tempCwd);
+	await mkdir(path.join(tempHome, ".pi", "morph"), { recursive: true });
 	await writeFile(
 		path.join(tempCwd, "morph.config.json"),
-		`${JSON.stringify({ apiKey: "multiple", apiKeyFile: "./morph.env" }, null, 2)}\n`,
+		`${JSON.stringify({ apiKey: "multiple" }, null, 2)}\n`,
 		"utf8",
 	);
-	await writeFile(path.join(tempCwd, "morph.env"), "first-key\nsecond-key\n", "utf8");
+	await writeFile(path.join(tempHome, ".pi", "morph", "morph.env"), "first-key\n", "utf8");
+	await writeFile(path.join(tempHome, ".pi", "morph", "morph-rate-limited.env"), "second-key # rate_limited 2026-05-22T00:00:00.000Z\n", "utf8");
+	const profiles = await import(`../extensions/morph/profiles.js?${Date.now()}-${Math.random()}`);
+	const secondKeyFingerprint = profiles.fingerprintApiKey("second-key");
+	await writeFile(
+		path.join(os.tmpdir(), `pi-morph-api-keys-${process.pid}-${path.basename(tempCwd)}.json`),
+		`${JSON.stringify({
+			version: 1,
+			keys: {
+				[secondKeyFingerprint]: {
+					status: "rate_limited",
+					reason: "429 rate limit",
+					blockedUntil: 1,
+					blockedUntilIso: null,
+				},
+			},
+			globalRateLimit: null,
+		}, null, 2)}\n`,
+		"utf8",
+	);
 	class FakeCompactClient {
 		constructor() {}
 		async compact() {
@@ -864,11 +898,15 @@ test("morph_test_keys reports per-key progress", { skip: !!extensionModuleLoadEr
 		assert.ok(command);
 		const result = await command.handler("", { hasUI: false, ui: { notify() {}, setStatus() {} } });
 		const text = result.content[0].text;
-		assert.match(text, /Testing all Morph API keys\.\.\. 0\/2/);
-		assert.match(text, /Testing Morph API key 1\/2:/);
-		assert.match(text, /1\/2 ok:/);
-		assert.match(text, /Testing Morph API key 2\/2:/);
-		assert.match(text, /2\/2 ok:/);
+		assert.match(text, /Pool before test: .*active/);
+		assert.match(text, /Testing all Morph API keys\.\.\. 0\/\d+/);
+		assert.match(text, /Testing Morph API key 1\/\d+:/);
+		assert.match(text, /1\/\d+ ok:/);
+		assert.match(text, /Testing Morph API key 2\/\d+:/);
+		assert.match(text, /2\/\d+ ok:/);
+		assert.match(text, /Valid keys:/);
+		assert.match(text, /Pool after test: .*rate-limited-archived/);
+		assert.match(text, /0 rate-limited/);
 	} finally {
 		globalThis.__PI_MORPH_TEST_CLIENTS__ = previousClients;
 		process.chdir(previousCwd);
@@ -877,6 +915,29 @@ test("morph_test_keys reports per-key progress", { skip: !!extensionModuleLoadEr
 		await rm(tempHome, { recursive: true, force: true });
 		await rm(tempCwd, { recursive: true, force: true });
 	}
+});
+
+test("markApiKeyInvalid blocks auth-failed keys permanently", async () => {
+	const tempState = path.join(os.tmpdir(), `pi-morph-invalid-${process.pid}-${Date.now()}.json`);
+	const tempKeyFile = path.join(os.tmpdir(), `pi-morph-invalid-keys-${process.pid}-${Date.now()}.env`);
+	const tempInvalidFile = path.join(os.tmpdir(), `pi-morph-invalid-archive-${process.pid}-${Date.now()}.env`);
+	const apiKeys = await import(`../extensions/morph/api-keys.js?${Date.now()}-${Math.random()}`);
+
+	await writeFile(tempKeyFile, "bad-key\n", "utf8");
+	const entry = apiKeys.markApiKeyInvalid("bad-key", "401 Unauthorized", {
+		statePath: tempState,
+		apiKeyFile: tempKeyFile,
+		invalidApiKeyFile: tempInvalidFile,
+	});
+
+	assert.equal(entry.status, "invalid");
+	assert.equal(entry.permanent, true);
+	assert.equal(entry.blockedUntil, null);
+	assert.equal(apiKeys.isApiKeyBlocked("bad-key", { statePath: tempState }), true);
+
+	await rm(tempState, { force: true });
+	await rm(tempKeyFile, { force: true });
+	await rm(tempInvalidFile, { force: true });
 });
 
 test("morph_fastapply readonly error gives actionable fallback", { skip: !!extensionModuleLoadError }, async () => {
@@ -900,6 +961,91 @@ test("morph_fastapply readonly error gives actionable fallback", { skip: !!exten
 
 	assert.equal(result.isError, true);
 	assert.match(result.content[0].text, /read the target file and use native edit/);
+});
+
+test("warpgrep_codebase_search treats streamed 401 failures as auth errors", { skip: !!extensionModuleLoadError }, async () => {
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
+	const previousHome = process.env.HOME;
+	const previousCwd = process.cwd();
+	const previousClients = globalThis.__PI_MORPH_TEST_CLIENTS__;
+	const previousConsoleError = console.error;
+	const previousConsoleWarn = console.warn;
+	process.env.HOME = tempHome;
+	process.chdir(tempCwd);
+	await mkdir(path.join(tempHome, ".pi", "morph"), { recursive: true });
+	await writeFile(
+		path.join(tempCwd, "morph.config.json"),
+		`${JSON.stringify({ apiKey: "multiple" }, null, 2)}\n`,
+		"utf8",
+	);
+	await writeFile(path.join(tempHome, ".pi", "morph", "morph.env"), "bad-key\ngood-key\n", "utf8");
+
+	const attempts = [];
+	const consoleNoise = [];
+	class FakeWarpGrepClient {
+		options: any;
+		constructor(options) {
+			this.options = options;
+		}
+		async *execute() {
+			attempts.push(this.options.morphApiKey);
+			if (this.options.morphApiKey === "bad-key") {
+				console.error("[WarpGrep] model_call_error", { status: 401, error: "401 status code (no body)" });
+				console.warn("[warp_grep] processAgentResult failed. Reason: terminated. Errors: 401 status code (no body). Turns: 2");
+				yield { turn: 1, toolCalls: [] };
+				return { success: false, error: "401 status code (no body)" };
+			}
+			return {
+				success: true,
+				contexts: [
+					{ file: "src/example.ts", content: "export const ok = true;", lines: "1" },
+				],
+			};
+		}
+	}
+	globalThis.__PI_MORPH_TEST_CLIENTS__ = {
+		MorphClient: class {},
+		WarpGrepClient: FakeWarpGrepClient,
+		CompactClient: class {},
+	};
+	console.error = (...args) => {
+		consoleNoise.push(args.map((arg) => String(typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
+		return previousConsoleError(...args);
+	};
+	console.warn = (...args) => {
+		consoleNoise.push(args.map((arg) => String(typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
+		return previousConsoleWarn(...args);
+	};
+	try {
+		const extension = await loadExtension();
+		const pi = createFakePi();
+		await extension(pi);
+
+		const tool = pi.tools.find((item) => item.name === "warpgrep_codebase_search");
+		assert.ok(tool);
+		const result = await tool.execute(
+			"tool-call-id",
+			{ search_term: "find example" },
+			null,
+			null,
+			{ cwd: tempCwd, sessionManager: { getSessionName: () => "" } },
+		);
+
+		assert.equal(result.isError ?? false, false);
+		assert.deepEqual(attempts, ["bad-key", "good-key"]);
+		assert.match(result.content[0].text, /Relevant context found:/);
+		assert.equal(consoleNoise.some((line) => /model_call_error|processAgentResult failed|Morph API call failed on turn/i.test(line)), false);
+	} finally {
+		console.error = previousConsoleError;
+		console.warn = previousConsoleWarn;
+		globalThis.__PI_MORPH_TEST_CLIENTS__ = previousClients;
+		process.chdir(previousCwd);
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempCwd, { recursive: true, force: true });
+	}
 });
 
 test("extension still registers Morph tools without API key", { skip: !!extensionModuleLoadError }, async () => {
@@ -961,6 +1107,7 @@ test("morph_autotest command queues interactive intake follow-up", { skip: !!ext
 		assert.match(followUps[0].content, /If the requested scope is too broad, narrow it to the highest-value subflows/);
 		assert.deepEqual(followUps[0].options, {
 			deliverAs: "followUp",
+			streamingBehavior: "followUp",
 			triggerTurn: true,
 		});
 		assert.match(result.content[0].text, /Morph autotest intake started/);
@@ -1014,6 +1161,7 @@ test("morph_profile command dispatches profile action intakes", { skip: !!extens
 		for (const item of followUps) {
 			assert.deepEqual(item.options, {
 				deliverAs: "followUp",
+				streamingBehavior: "followUp",
 				triggerTurn: true,
 			});
 		}
@@ -1123,14 +1271,17 @@ test("morph_browser_test_url schema and execution support auth, model, and stick
 	const previousHome = process.env.HOME;
 	const previousCwd = process.cwd();
 	const previousClients = globalThis.__PI_MORPH_TEST_CLIENTS__;
+	const previousConsoleError = console.error;
+	const previousConsoleWarn = console.warn;
 	process.env.HOME = tempHome;
 	process.chdir(tempCwd);
+	await mkdir(path.join(tempHome, ".pi", "morph"), { recursive: true });
 	await writeFile(
 		path.join(tempCwd, "morph.config.json"),
-		`${JSON.stringify({ apiKey: "multiple", apiKeyFile: "./keys.txt", profileRegistryPath: "./profiles.json" }, null, 2)}\n`,
+		`${JSON.stringify({ apiKey: "multiple", profileRegistryPath: "./profiles.json" }, null, 2)}\n`,
 		"utf8",
 	);
-	await writeFile(path.join(tempCwd, "keys.txt"), "key-a\nowner@example.com|key-b\n", "utf8");
+	await writeFile(path.join(tempHome, ".pi", "morph", "morph.env"), "key-a\nowner@example.com|key-b\n", "utf8");
 	const crypto = await import("node:crypto");
 	const fingerprintB = crypto.createHash("sha256").update("key-b").digest("hex").slice(0, 16);
 	await writeFile(
@@ -1149,6 +1300,15 @@ test("morph_browser_test_url schema and execution support auth, model, and stick
 		"utf8",
 	);
 	const calls = [];
+	const consoleNoise = [];
+	console.error = (...args) => {
+		consoleNoise.push(args.map((arg) => String(typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
+		return previousConsoleError(...args);
+	};
+	console.warn = (...args) => {
+		consoleNoise.push(args.map((arg) => String(typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
+		return previousConsoleWarn(...args);
+	};
 	const auth = { username: "test@example.com", password: "secret" };
 	const fakeRecording = {
 		result: "recording ok",
@@ -1219,6 +1379,7 @@ test("morph_browser_test_url schema and execution support auth, model, and stick
 		assert.equal(authResult.isError ?? false, false);
 		assert.equal(authResult.details.model, "morph-computer-use-v1");
 		assert.equal(authResult.details.hasAuth, true);
+		assert.equal(consoleNoise.some((line) => /model_call_error|processAgentResult failed|Morph API call failed on turn/i.test(line)), false);
 		assert.equal(calls.length, 1);
 		assert.deepEqual(calls[0].payload.auth, auth);
 		assert.equal(calls[0].payload.model, "morph-computer-use-v1");
@@ -1261,6 +1422,8 @@ test("morph_browser_test_url schema and execution support auth, model, and stick
 		assert.equal(missingProfile.isError, true);
 		assert.match(missingProfile.content[0].text, /profileAlias missing-profile was not found/);
 	} finally {
+		console.error = previousConsoleError;
+		console.warn = previousConsoleWarn;
 		globalThis.__PI_MORPH_TEST_CLIENTS__ = previousClients;
 		process.chdir(previousCwd);
 		if (previousHome === undefined) delete process.env.HOME;
@@ -1855,7 +2018,7 @@ test("proactive auto compact compacts and queues resume follow-up internally", {
 	process.chdir(tempCwd);
 	await writeFile(
 		path.join(tempCwd, "morph.config.json"),
-		`${JSON.stringify({ apiKey: "morph-test-key", compactContextThreshold: 0.01, compactMinimumTriggerRatio: 0.01, compactPreserveRecent: 0, fastModel: { smartContinuationEnabled: false } }, null, 2)}\n`,
+		`${JSON.stringify({ apiKey: "morph-test-key", compactContextThreshold: 0.01, compactMinimumTriggerRatio: 0.01, compactPreserveRecent: 0 }, null, 2)}\n`,
 		"utf8",
 	);
 	process.env.HOME = tempHome;
@@ -1901,7 +2064,10 @@ test("proactive auto compact compacts and queues resume follow-up internally", {
 
 		assert.equal(compactCalls, 1);
 		assert.deepEqual(sentMessages, [
-			{ content: "continue the previous task", options: { deliverAs: "nextTurn", triggerTurn: true } },
+			{
+				content: "continue the previous task",
+				options: { deliverAs: "nextTurn", streamingBehavior: "followUp", triggerTurn: true },
+			},
 		]);
 	} finally {
 		process.chdir(previousCwd);
@@ -2129,7 +2295,7 @@ test("message_end force-triggers auto compact and continuation for context windo
 	process.chdir(tempCwd);
 	await writeFile(
 		path.join(tempCwd, "morph.config.json"),
-		`${JSON.stringify({ apiKey: "morph-test-key", compactContextThreshold: 0.99, compactPreserveRecent: 0, fastModel: { smartContinuationEnabled: false } }, null, 2)}\n`,
+		`${JSON.stringify({ apiKey: "morph-test-key", compactContextThreshold: 0.99, compactPreserveRecent: 0 }, null, 2)}\n`,
 		"utf8",
 	);
 	process.env.HOME = tempHome;
@@ -2190,7 +2356,7 @@ test("message_end force-triggers auto compact and continuation for context windo
 		assert.deepEqual(sentMessages, [
 			{
 				content: "continue the previous task",
-				options: { deliverAs: "nextTurn", triggerTurn: true },
+				options: { deliverAs: "nextTurn", streamingBehavior: "followUp", triggerTurn: true },
 			},
 		]);
 	} finally {
@@ -2202,7 +2368,7 @@ test("message_end force-triggers auto compact and continuation for context windo
 	}
 });
 
-test("message_end uses Fast Model classifier and smart continuation for unknown overflow wording", { skip: !!extensionModuleLoadError }, async () => {
+test("message_end uses Fast Model classifier and default continuation for unknown overflow wording", { skip: !!extensionModuleLoadError }, async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const tempCwd = await mkdtemp(path.join(os.tmpdir(), "pi-morph-cwd-"));
 	const previousHome = process.env.HOME;
@@ -2224,17 +2390,12 @@ test("message_end uses Fast Model classifier and smart continuation for unknown 
 	globalThis.fetch = (async (_url, options) => {
 		const body = JSON.parse(String(options?.body || "{}"));
 		fetchCalls.push(body);
-		const payload = body.response_format?.json_schema?.name === "assistant_error_classification"
-			? {
-				category: "context_overflow",
-				isContextOverflow: true,
-				confidence: 0.96,
-				reason: "provider says the request is beyond available context",
-			}
-			: {
-				prompt: "Continue the previous task. Resume by validating the compacted overflow recovery path.",
-				confidence: 0.9,
-			};
+		const payload = {
+			category: "context_overflow",
+			isContextOverflow: true,
+			confidence: 0.96,
+			reason: "provider says the request is beyond available context",
+		};
 		return {
 			ok: true,
 			async json() {
@@ -2296,13 +2457,12 @@ test("message_end uses Fast Model classifier and smart continuation for unknown 
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
 		assert.equal(compactCalls, 1);
-		assert.equal(fetchCalls.length, 2);
+		assert.equal(fetchCalls.length, 1);
 		assert.equal(fetchCalls[0].response_format.json_schema.name, "assistant_error_classification");
-		assert.equal(fetchCalls[1].response_format.json_schema.name, "smart_continuation_prompt");
 		assert.deepEqual(sentMessages, [
 			{
-				content: "Continue the previous task. Resume by validating the compacted overflow recovery path.",
-				options: { deliverAs: "nextTurn", triggerTurn: true },
+				content: "continue the previous task",
+				options: { deliverAs: "nextTurn", streamingBehavior: "followUp", triggerTurn: true },
 			},
 		]);
 	} finally {
@@ -2682,7 +2842,7 @@ test("morph_settings updates routing config through interactive flow", { skip: !
 			},
 		});
 
-		const configPath = path.join(tempHome, ".pi", "agent", "morph.json");
+		const configPath = path.join(tempHome, ".pi", "morph", "morph.json");
 		const raw = await readFile(configPath, "utf8");
 		const json = JSON.parse(raw);
 		assert.equal(json.routing.editMode, "strong");

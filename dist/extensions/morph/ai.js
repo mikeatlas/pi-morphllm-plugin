@@ -1,10 +1,10 @@
-import { isApiKeyBlocked, isAuthError, isRateLimitError, markApiKeyInvalid, markApiKeyRateLimited } from "./api-keys.js";
+import { isApiKeyBlocked, isAuthError, isGloballyRateLimited, isRateLimitError, markApiKeyInvalid, markApiKeyRateLimited, markGlobalRateLimited, waitForGlobalRateLimit, } from "./api-keys.js";
+import { createProxiedFetch } from "./proxy.js";
 const DEFAULT_FAST_MODEL_BASE_URL = "https://api.morphllm.com/v1";
 const DEFAULT_FAST_MODEL = "morph-qwen36-27b";
 const DEFAULT_FAST_MODEL_FALLBACKS = ["morph-qwen35-397b"];
 const DEFAULT_FAST_MODEL_TIMEOUT_MS = 30000;
 const DEFAULT_CLASSIFIER_CONFIDENCE = 0.8;
-const DEFAULT_SMART_CONTINUATION_MAX_CHARS = 600;
 function isEnabled(value) {
     return value === true;
 }
@@ -30,10 +30,7 @@ function resolveFastModelConfig(config) {
         errorClassifierConfidenceThreshold: Number.isFinite(fastModel.errorClassifierConfidenceThreshold)
             ? Math.max(0, Math.min(1, fastModel.errorClassifierConfidenceThreshold))
             : DEFAULT_CLASSIFIER_CONFIDENCE,
-        smartContinuationEnabled: fastModel.smartContinuationEnabled !== false,
-        smartContinuationMaxChars: Number.isFinite(fastModel.smartContinuationMaxChars)
-            ? Math.max(80, Math.floor(fastModel.smartContinuationMaxChars))
-            : DEFAULT_SMART_CONTINUATION_MAX_CHARS,
+        contextResearchDistillationEnabled: fastModel.contextResearchDistillationEnabled !== false,
         repairSuggestionsEnabled: fastModel.repairSuggestionsEnabled !== false,
     };
 }
@@ -56,11 +53,12 @@ function getOrderedFastModelApiKeys(config, clients) {
         keys.push(config.apiKey.trim());
     return [...new Set(keys)].filter((key) => !isApiKeyBlocked(key, { statePath: config.apiKeyStatePath }));
 }
-async function fetchFastModelJSON(fastModel, apiKey, payload, schema, model = fastModel.model) {
+async function fetchFastModelJSON(fastModel, apiKey, payload, schema, model = fastModel.model, proxyUrl = null) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), fastModel.timeoutMs);
+    const fetchImpl = proxyUrl ? createProxiedFetch(proxyUrl) : fetch;
     try {
-        const response = await fetch(`${fastModel.baseUrl}/chat/completions`, {
+        const response = await fetchImpl(`${fastModel.baseUrl}/chat/completions`, {
             method: "POST",
             headers: {
                 "Authorization": `Bearer ${apiKey}`,
@@ -114,13 +112,17 @@ async function requestFastModelJSON(config, clients, payload, schema, options) {
     let attempts = 0;
     const runningUnderNodeTest = process.env.npm_lifecycle_event === "test" || process.env.NODE_TEST_CONTEXT;
     const shouldMutateKeyState = (globalThis.__PI_MORPH_TEST_CLIENTS__ || runningUnderNodeTest) ? config.mutateApiKeyStateInTests === true : true;
+    if (isGloballyRateLimited({ statePath: config.apiKeyStatePath })) {
+        await waitForGlobalRateLimit({ statePath: config.apiKeyStatePath });
+    }
+    const proxyUrl = config.proxyEnabled ? clients?.selectProxyUrl?.() || config.proxyUrl || null : null;
     for (const apiKey of getOrderedFastModelApiKeys(config, clients)) {
         for (const model of fastModel.models) {
             if (attempts >= maxAttempts)
                 return null;
             attempts++;
             try {
-                return await fetchFastModelJSON(fastModel, apiKey, payload, schema, model);
+                return await fetchFastModelJSON(fastModel, apiKey, payload, schema, model, proxyUrl);
             }
             catch (error) {
                 if (isAuthError(error)) {
@@ -137,6 +139,12 @@ async function requestFastModelJSON(config, clients, payload, schema, options) {
                 if (isRateLimitError(error)) {
                     if (shouldMutateKeyState) {
                         markApiKeyRateLimited(apiKey, error, {
+                            statePath: config.apiKeyStatePath,
+                            cooldownMs: config.rateLimitCooldownMs,
+                            apiKeyFile: config.apiKeyFile,
+                            rateLimitedApiKeyFile: config.rateLimitedApiKeyFile,
+                        });
+                        markGlobalRateLimited(error, {
                             statePath: config.apiKeyStatePath,
                             cooldownMs: config.rateLimitCooldownMs,
                         });
@@ -203,91 +211,6 @@ export function shouldAcceptFastModelContextOverflow(config, classification) {
     return Boolean(classification?.isContextOverflow &&
         classification.category === "context_overflow" &&
         classification.confidence >= fastModel.errorClassifierConfidenceThreshold);
-}
-function serializeRecentMessages(messages, maxChars = 6000) {
-    const chunks = [];
-    let remaining = maxChars;
-    for (const message of messages.slice(-8)) {
-        if (remaining <= 0)
-            break;
-        const role = message?.role || "unknown";
-        const content = serializeContent(message?.content).replace(/\s+/g, " ").trim();
-        if (!content)
-            continue;
-        const chunk = `${role}: ${content}`.slice(0, remaining);
-        chunks.push(chunk);
-        remaining -= chunk.length;
-    }
-    return chunks.join("\n");
-}
-function serializeContent(content) {
-    if (typeof content === "string")
-        return content;
-    if (Array.isArray(content)) {
-        return content
-            .map((part) => {
-            if (typeof part?.text === "string")
-                return part.text;
-            if (typeof part?.content === "string")
-                return part.content;
-            return "";
-        })
-            .filter(Boolean)
-            .join("\n");
-    }
-    if (typeof content?.text === "string")
-        return content.text;
-    if (typeof content?.content === "string")
-        return content.content;
-    return "";
-}
-function sanitizeContinuationPrompt(prompt, maxChars) {
-    const normalized = String(prompt || "").replace(/\s+/g, " ").trim();
-    if (!normalized)
-        return null;
-    const prefixed = normalized.toLowerCase().startsWith("continue the previous task")
-        ? normalized
-        : `Continue the previous task. ${normalized}`;
-    return prefixed.slice(0, maxChars).trim();
-}
-export async function buildSmartContinuationPrompt(config, clients, { summary = "", recentMessages = [] } = {}) {
-    const fastModel = resolveFastModelConfig(config);
-    if (!fastModel.enabled || !fastModel.smartContinuationEnabled)
-        return null;
-    const compactSummary = String(summary || "").slice(0, 6000);
-    const recent = serializeRecentMessages(Array.isArray(recentMessages) ? recentMessages : []);
-    if (!compactSummary.trim() && !recent.trim())
-        return null;
-    const result = await requestFastModelJSON(config, clients, {
-        messages: [
-            {
-                role: "system",
-                content: [
-                    "Write the next follow-up prompt after automatic compaction in a coding agent.",
-                    "Use only the supplied compact summary and recent messages. Do not invent files, tests, or tasks.",
-                    "The prompt must tell the agent to continue the previous task and resume from the most concrete next action.",
-                ].join(" "),
-            },
-            {
-                role: "user",
-                content: `Compact summary:\n${compactSummary}\n\nRecent messages:\n${recent}`,
-            },
-        ],
-    }, {
-        name: "smart_continuation_prompt",
-        schema: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-                prompt: { type: "string" },
-                confidence: { type: "number" },
-            },
-            required: ["prompt", "confidence"],
-        },
-    });
-    if (!result || !Number.isFinite(result.confidence) || result.confidence < 0.6)
-        return null;
-    return sanitizeContinuationPrompt(result.prompt, fastModel.smartContinuationMaxChars);
 }
 export async function suggestToolRepairWithFastModel(config, clients, failure) {
     const fastModel = resolveFastModelConfig(config);
@@ -361,7 +284,7 @@ function normalizeContextResearchItems(items) {
 }
 export async function distillContextResearchWithFastModel(config, clients, payload = {}) {
     const fastModel = resolveFastModelConfig(config);
-    if (!fastModel.enabled)
+    if (!fastModel.enabled || !fastModel.contextResearchDistillationEnabled)
         return null;
     const question = String(payload.question || "").slice(0, 2000);
     const mode = String(payload.mode || "brief").slice(0, 40);

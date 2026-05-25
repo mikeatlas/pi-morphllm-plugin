@@ -2,10 +2,12 @@ import { writeFile } from "node:fs/promises";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
+import { withProxyEnvironment } from "../proxy.js";
 import { formatToolRepairSuggestion, suggestToolRepairWithFastModel } from "../ai.js";
 import { EXISTING_CODE_MARKER } from "../config.js";
 import { isReadonlyAgent, readFile, resolvePath } from "../paths.js";
 import { errorResult, renderMorphCall, renderMorphResult, textResult } from "../result.js";
+import { suppressMorphSdkNoise } from "./warpgrep.js";
 import { appendRuntimeNotes, buildToolRuntimeNotes, normalizeCodeEditInput } from "../utils.js";
 function buildClientUnavailableError(clients, fallbackHint) {
     if (clients.loadError) {
@@ -112,8 +114,8 @@ export function buildMorphFastApplyTool(config, clients) {
                 let result;
                 let activeApiKey = null;
                 try {
-                    const failover = await withApiKeyFailover(config, clients, "morph", { toolLabel: "Morph FastApply" }, async ({ client }) => {
-                        const nextResult = await client.fastApply.applyEdit({
+                    const failover = await withApiKeyFailover(config, clients, "morph", { toolLabel: "Morph FastApply" }, async ({ client, proxyUrl }) => {
+                        const nextResult = await withProxyEnvironment(proxyUrl, () => suppressMorphSdkNoise(async () => client.fastApply.applyEdit({
                             originalCode,
                             codeEdit: normalizedCodeEdit,
                             instruction: params.instructions,
@@ -121,7 +123,7 @@ export function buildMorphFastApplyTool(config, clients) {
                         }, {
                             morphApiUrl: config.baseUrl,
                             generateUdiff: true,
-                        });
+                        })));
                         if (!nextResult.success && /429|rate limit/i.test(nextResult.error || "")) {
                             const err = new Error(nextResult.error);
                             err.status = 429;

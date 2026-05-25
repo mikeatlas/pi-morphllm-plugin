@@ -3,6 +3,10 @@ dist-test/
 #.pi/
 !.pi/morph.json.example
 .pi-lens/
+.a5c/
+.serena/
+morph.config.json
+morp_proxy.txt
 *.log
 coverage/
 .DS_Store

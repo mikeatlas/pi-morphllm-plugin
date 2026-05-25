@@ -1,6 +1,7 @@
 import { buildEmergencyCompactOptions, compactMessagesWithBudget, ESTIMATED_CHARS_PER_TOKEN, estimateCompactInputChars, getCompactTokenBudget, trimMessagesForCompaction, } from "./budget.js";
 import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
 import { compactThresholdToChars, estimateCharsFromMessages } from "../utils.js";
+import { withProxyEnvironment } from "../proxy.js";
 export const MORPH_COMPACT_LABEL = "Morph compacting context...";
 export function serializeMessageContent(content) {
     if (Array.isArray(content)) {
@@ -126,7 +127,11 @@ export function queueAutoCompactContinue(pi, ctx, prompt = "continue") {
         return false;
     try {
         // After compaction the active session may end on an assistant summary; follow-up delivery can make the core agent call continue() from that assistant. Queue as the next user turn instead.
-        pi.sendUserMessage(prompt, { deliverAs: "nextTurn", triggerTurn: true });
+        pi.sendUserMessage(prompt, {
+            deliverAs: "nextTurn",
+            streamingBehavior: "followUp",
+            triggerTurn: true,
+        });
         return true;
     }
     catch {
@@ -147,20 +152,11 @@ export async function runAutoCompactInternal(pi, ctx, state, updateFooterStatus 
     await new Promise((resolve) => {
         const maybePromise = ctx.compact({
             label: MORPH_COMPACT_LABEL,
-            onComplete: async (result) => {
+            onComplete: async (_result) => {
                 settled = true;
                 finishAutoCompactAttempt(state, "complete");
                 updateFooterStatus(ctx);
-                let prompt = "continue the previous task";
-                if (typeof options.buildContinuationPrompt === "function") {
-                    try {
-                        prompt = await options.buildContinuationPrompt(result) || prompt;
-                    }
-                    catch {
-                        prompt = "continue the previous task";
-                    }
-                }
-                queueAutoCompactContinue(pi, ctx, prompt);
+                queueAutoCompactContinue(pi, ctx, "continue the previous task");
                 resolve(undefined);
             },
             onError: () => {
@@ -400,9 +396,9 @@ export async function runMorphCompaction(event, ctx, config, clients, modelConte
         let outputChars = 0;
         let activeApiKey = null;
         for (let pass = 1; pass <= maxPasses; pass += 1) {
-            const failover = await withApiKeyFailover(config, clients, "compact", { toolLabel: "Morph compact" }, async ({ client, apiKey }) => {
+            const failover = await withApiKeyFailover(config, clients, "compact", { toolLabel: "Morph compact" }, async ({ client, apiKey, proxyUrl }) => {
                 activeApiKey = apiKey;
-                return compactMessagesWithBudget(client, workingInput, config, mode === "emergency" ? { ...buildEmergencyCompactOptions(config), compressionRatio } : {});
+                return withProxyEnvironment(proxyUrl, () => compactMessagesWithBudget(client, workingInput, config, mode === "emergency" ? { ...buildEmergencyCompactOptions(config), compressionRatio } : {}));
             });
             result = failover.result;
             outputChars = result.output?.length || 0;

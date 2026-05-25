@@ -9,10 +9,6 @@ export declare function classifyAssistantErrorWithFastModel(config: any, clients
     reason: any;
 }>;
 export declare function shouldAcceptFastModelContextOverflow(config: any, classification: any): boolean;
-export declare function buildSmartContinuationPrompt(config: any, clients: any, { summary, recentMessages }?: {
-    summary?: string;
-    recentMessages?: any[];
-}): Promise<string>;
 export declare function suggestToolRepairWithFastModel(config: any, clients: any, failure: any): Promise<{
     retryable: boolean;
     suggestedTool: string;

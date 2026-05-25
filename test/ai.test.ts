@@ -61,6 +61,47 @@ test("Fast Model helpers call the OpenAI-compatible chat completions endpoint", 
 	}
 });
 
+test("Fast Model helpers pass dispatcher when proxy is enabled", async () => {
+	const previousFetch = globalThis.fetch;
+	let dispatcher = null;
+	globalThis.fetch = (async (_url, options) => {
+		dispatcher = (options as any)?.dispatcher;
+		return {
+			ok: true,
+			async json() {
+				return {
+					choices: [
+						{
+							message: {
+								content: JSON.stringify({
+									category: "context_overflow",
+									isContextOverflow: true,
+									confidence: 0.95,
+									reason: "mentions context window",
+								}),
+							},
+						},
+					],
+				};
+			},
+		};
+	}) as any;
+
+	try {
+		const { classifyAssistantErrorWithFastModel } = await loadAiModule();
+		const result = await classifyAssistantErrorWithFastModel(
+			{ fastModel: { enabled: true }, apiKeys: ["fast-key"], proxyEnabled: true, proxyUrl: "http://proxy.example:8080/" },
+			{ selectApiKey: () => "fast-key", selectProxyUrl: () => "http://proxy.example:8080/" },
+			"input exceeded context window",
+		);
+
+		assert.equal(typeof dispatcher?.dispatch, "function");
+		assert.equal(result.isContextOverflow, true);
+	} finally {
+		globalThis.fetch = previousFetch;
+	}
+});
+
 test("Fast Model helpers honor custom baseUrl without duplicating slashes", async () => {
 	const previousFetch = globalThis.fetch;
 	let calledUrl = null;
@@ -148,6 +189,38 @@ test("Fast Model helpers retry fallback models on transient model failure", asyn
 
 		assert.deepEqual(models, ["broken-model", "morph-qwen36-27b"]);
 		assert.equal(result.directAnswer, "Use the fallback model result.");
+	} finally {
+		globalThis.fetch = previousFetch;
+	}
+});
+
+test("Fast Model context research distillation can be disabled independently", async () => {
+	const previousFetch = globalThis.fetch;
+	let called = false;
+	globalThis.fetch = (async () => {
+		called = true;
+		throw new Error("should not be called");
+	}) as any;
+
+	try {
+		const { distillContextResearchWithFastModel } = await loadAiModule();
+		const result = await distillContextResearchWithFastModel(
+			{
+				fastModel: {
+					enabled: true,
+					contextResearchDistillationEnabled: false,
+				},
+				apiKeys: ["fast-key"],
+			},
+			{ selectApiKey: () => "fast-key" },
+			{
+				question: "Where is auth key rotation?",
+				contexts: [{ file: "src/auth.ts", lines: [[1, 5]], content: "export function rotateKey() { return true; }" }],
+			},
+		);
+
+		assert.equal(result, null);
+		assert.equal(called, false);
 	} finally {
 		globalThis.fetch = previousFetch;
 	}

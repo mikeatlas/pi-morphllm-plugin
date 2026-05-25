@@ -16,15 +16,15 @@ import {
 	getMorphConfig,
 	saveMorphConfig,
 } from "./config.js";
-import { clearApiKeyInvalid, isAuthError, isRateLimitError, markApiKeyInvalid, markApiKeyRateLimited, summarizeApiKeys } from "./api-keys.js";
+import { clearApiKeyInvalid, isAuthError, isRateLimitError, markApiKeyInvalid, markApiKeyRateLimited, purgeInvalidKeysFromFile, summarizeApiKeyPool, summarizeApiKeys } from "./api-keys.js";
 import { getBlockedApiKeyMessage, withApiKeyFailover } from "./retry.js";
 import { createClients } from "./clients.js";
+import { clearProxyFailure, isProxyError, markProxyFailed, withProxyEnvironment } from "./proxy.js";
 import {
 	canForceCompactForAssistantError,
 	createAutoCompactState,
 	createMorphCompactHandler,
 	getAssistantErrorText,
-	getMessagesFromSessionBranch,
 	getSessionKey,
 	isExpectedMorphCompactionSkip,
 	readAutoCompactSnapshot,
@@ -35,7 +35,6 @@ import {
 	updateAutoCompactStateSnapshot,
 } from "./compact/runtime.js";
 import {
-	buildSmartContinuationPrompt,
 	classifyAssistantErrorWithFastModel,
 	shouldAcceptFastModelContextOverflow,
 } from "./ai.js";
@@ -169,24 +168,30 @@ function ensureGlobalMorphAgentInstructionSafely() {
 	}
 }
 
+function registerToolOnce(pi, tool) {
+	const existingTools = Array.isArray(pi?.tools) ? pi.tools : [];
+	if (existingTools.some((item) => item?.name === tool?.name)) return;
+	pi.registerTool(tool);
+}
+
 function registerMorphTools(pi, runtimeConfig, clients) {
 	if (runtimeConfig.fastApplyEnabled) {
-		pi.registerTool(buildMorphFastApplyTool(runtimeConfig, clients));
+		registerToolOnce(pi, buildMorphFastApplyTool(runtimeConfig, clients));
 	}
 	if (runtimeConfig.warpgrepEnabled) {
-		pi.registerTool(buildWarpGrepTool(runtimeConfig, clients));
+		registerToolOnce(pi, buildWarpGrepTool(runtimeConfig, clients));
 	}
 	if (runtimeConfig.warpgrepGithubEnabled) {
-		pi.registerTool(buildWarpGrepGithubTool(runtimeConfig, clients));
+		registerToolOnce(pi, buildWarpGrepGithubTool(runtimeConfig, clients));
 	}
 	if (runtimeConfig.contextResearchEnabled) {
-		pi.registerTool(buildMorphContextResearchTool(runtimeConfig, clients));
+		registerToolOnce(pi, buildMorphContextResearchTool(runtimeConfig, clients));
 	}
 	if (runtimeConfig.browserUrlEnabled) {
-		pi.registerTool(buildMorphBrowserUrlTool(runtimeConfig, clients));
+		registerToolOnce(pi, buildMorphBrowserUrlTool(runtimeConfig, clients));
 	}
 	if (runtimeConfig.previewPrEnabled) {
-		pi.registerTool(buildMorphGlancePrTool(runtimeConfig, clients));
+		registerToolOnce(pi, buildMorphGlancePrTool(runtimeConfig, clients));
 	}
 }
 
@@ -213,9 +218,10 @@ function formatMorphProbeError(error) {
 		normalized.includes("econnrefused") ||
 		normalized.includes("enotfound") ||
 		normalized.includes("getaddrinfo") ||
-		normalized.includes("network")
+		normalized.includes("network") ||
+		normalized.includes("unexpected token") && normalized.includes("not valid json")
 	) {
-		return `failed (network/base URL error: ${message})`;
+		return `failed (network/proxy/base URL error: ${message})`;
 	}
 	return `failed (unexpected error: ${message})`;
 }
@@ -230,16 +236,17 @@ async function runMorphApiProbeWithKey(config, clients, apiKey) {
 		return { ok: false, status: "skipped", message: "missing API key" };
 	}
 	try {
-		const result = await compactClient.compact({
+		const result = await withProxyEnvironment(selectedCompact?.proxyUrl, () => compactClient.compact({
 			input: "api key probe",
 			query: config.compactQuery,
 			compressionRatio: 0.9,
 			preserveRecent: 0,
 			includeMarkers: config.compactIncludeMarkers,
 			includeLineRanges: config.compactIncludeLineRanges,
-		});
+		}));
 		if (typeof result?.output === "string") {
 			clearApiKeyInvalid(selectedCompact?.apiKey || apiKey, { statePath: config.apiKeyStatePath });
+			if (selectedCompact?.proxyUrl) clearProxyFailure(selectedCompact.proxyUrl, { statePath: config.proxyStatePath });
 			return { ok: true, status: "ok", message: "ok" };
 		}
 		return { ok: false, status: "failed", message: "unexpected response shape" };
@@ -257,8 +264,17 @@ async function runMorphApiProbeWithKey(config, clients, apiKey) {
 			markApiKeyRateLimited(selectedCompact?.apiKey || apiKey, error, {
 				statePath: config.apiKeyStatePath,
 				cooldownMs: config.rateLimitCooldownMs,
+				apiKeyFile: config.apiKeyFile,
+				rateLimitedApiKeyFile: config.rateLimitedApiKeyFile,
 			});
 			return { ok: false, status: "rate_limited", message: formatMorphProbeError(error) };
+		}
+		if (selectedCompact?.proxyUrl && isProxyError(error)) {
+			markProxyFailed(selectedCompact.proxyUrl, error, {
+				statePath: config.proxyStatePath,
+				cooldownMs: config.proxyFailureCooldownMs,
+			});
+			return { ok: false, status: "proxy_failed", message: formatMorphProbeError(error) };
 		}
 		return { ok: false, status: "failed", message: formatMorphProbeError(error) };
 	}
@@ -266,17 +282,45 @@ async function runMorphApiProbeWithKey(config, clients, apiKey) {
 
 async function testAllMorphApiKeys(config, clients, onProgress = null) {
 	if (!config.apiKeys?.length) return ["No Morph API keys configured."];
-	const detailLines = [];
+	const detailGroups = {
+		ok: [],
+		invalid: [],
+		rate_limited: [],
+		skipped: [],
+		failed: [],
+	};
 	const lines = [
 		`Testing ${config.apiKeys.length} Morph API key(s)`,
-		`Invalid-key cooldown: ${Math.round(config.invalidApiKeyCooldownMs / (24 * 60 * 60 * 1000))} days`,
+		"Invalid-key policy: permanently blocked after confirmed auth failure",
 		`State file: ${config.apiKeyStatePath}`,
 	];
 	let okCount = 0;
 	let invalidCount = 0;
+	let rateLimitedCount = 0;
 	let failedCount = 0;
-	const items = summarizeApiKeys(config.apiKeys, { statePath: config.apiKeyStatePath });
+	let skippedCount = 0;
+	let skippedInvalidCount = 0;
+	let skippedRateLimitedCount = 0;
+	const items = summarizeApiKeys(config.allKnownApiKeys || config.apiKeys, { statePath: config.apiKeyStatePath });
 	for (const [index, item] of items.entries()) {
+		const cachedStatus = item.entry?.status;
+		if (item.blocked && ["invalid", "rate_limited"].includes(cachedStatus)) {
+			const blockedUntil = item.entry?.blockedUntilIso ? ` blockedUntil=${item.entry.blockedUntilIso}` : "";
+			const line = `- ${index + 1}/${items.length} ${item.fingerprint}: skipped - ${cachedStatus}${blockedUntil}`;
+			skippedCount += 1;
+			if (cachedStatus === "invalid") skippedInvalidCount += 1;
+			else if (cachedStatus === "rate_limited") skippedRateLimitedCount += 1;
+			detailGroups.skipped.push(line);
+			onProgress?.({
+				phase: "result",
+				index: index + 1,
+				total: items.length,
+				fingerprint: item.fingerprint,
+				line,
+				status: "skipped",
+			});
+			continue;
+		}
 		onProgress?.({
 			phase: "running",
 			index: index + 1,
@@ -284,13 +328,29 @@ async function testAllMorphApiKeys(config, clients, onProgress = null) {
 			fingerprint: item.fingerprint,
 		});
 		const result = await runMorphApiProbeWithKey(config, clients, item.apiKey);
+		if (result.status === "ok") {
+			clearApiKeyInvalid(item.apiKey, {
+				statePath: config.apiKeyStatePath,
+				apiKeyFile: config.apiKeyFile,
+				rateLimitedApiKeyFile: config.rateLimitedApiKeyFile,
+			});
+		}
 		const blocked = summarizeApiKeys([item.apiKey], { statePath: config.apiKeyStatePath })[0];
 		const blockedUntil = blocked.entry?.blockedUntilIso ? ` blockedUntil=${blocked.entry.blockedUntilIso}` : "";
 		const line = `- ${index + 1}/${items.length} ${item.fingerprint}: ${result.status} - ${result.message}${blockedUntil}`;
-		if (result.status === "ok") okCount += 1;
-		else if (["invalid", "rate_limited"].includes(result.status)) invalidCount += 1;
-		else failedCount += 1;
-		detailLines.push(line);
+		if (result.status === "ok") {
+			okCount += 1;
+			detailGroups.ok.push(line);
+		} else if (result.status === "invalid") {
+			invalidCount += 1;
+			detailGroups.invalid.push(line);
+		} else if (result.status === "rate_limited") {
+			rateLimitedCount += 1;
+			detailGroups.rate_limited.push(line);
+		} else {
+			failedCount += 1;
+			detailGroups.failed.push(line);
+		}
 		onProgress?.({
 			phase: "result",
 			index: index + 1,
@@ -300,9 +360,17 @@ async function testAllMorphApiKeys(config, clients, onProgress = null) {
 			status: result.status,
 		});
 	}
-	const summary = `Summary: ${items.length} tested, ${okCount} valid, ${invalidCount} invalid/rate-limited, ${failedCount} failed`;
+	const testedCount = items.length - skippedCount;
+	const summary = `Summary: ${testedCount}/${items.length} tested, ${okCount} valid, ${invalidCount} invalid, ${rateLimitedCount} rate-limited, ${failedCount} failed, ${skippedCount} skipped (${skippedInvalidCount} invalid, ${skippedRateLimitedCount} rate-limited)`;
 	lines.splice(1, 0, summary);
-	lines.push(...detailLines, summary);
+	const groupedSections = [
+		detailGroups.ok.length ? ["Valid keys:", ...detailGroups.ok] : [],
+		detailGroups.invalid.length ? ["Invalid keys:", ...detailGroups.invalid] : [],
+		detailGroups.rate_limited.length ? ["Rate-limited keys:", ...detailGroups.rate_limited] : [],
+		detailGroups.skipped.length ? ["Skipped keys:", ...detailGroups.skipped] : [],
+		detailGroups.failed.length ? ["Failed keys:", ...detailGroups.failed] : [],
+	].flat();
+	lines.push(...groupedSections, summary);
 	return lines;
 }
 
@@ -315,15 +383,15 @@ async function probeMorphApi(config, clients) {
 	}
 
 	try {
-		const failover = await withApiKeyFailover(config, clients, "compact", { toolLabel: "Morph API probe" }, async ({ client }) => {
-			return client.compact({
-			input: "status probe",
-			query: config.compactQuery,
-			compressionRatio: 0.9,
-			preserveRecent: 0,
+		const failover = await withApiKeyFailover(config, clients, "compact", { toolLabel: "Morph API probe" }, async ({ client, proxyUrl }) => {
+			return withProxyEnvironment(proxyUrl, () => client.compact({
+				input: "status probe",
+				query: config.compactQuery,
+				compressionRatio: 0.9,
+				preserveRecent: 0,
 				includeMarkers: config.compactIncludeMarkers,
 				includeLineRanges: config.compactIncludeLineRanges,
-			});
+			}));
 		});
 		const result = failover.result;
 		return typeof result?.output === "string"
@@ -1073,10 +1141,6 @@ export async function registerMorphExtension(pi) {
 		scheduleProactiveCompact(pi, autoCompactState, ctx, setMorphFooterStatus, {
 			reason: shouldForceForError ? "context-overflow" : "threshold",
 			notify: safeNotify,
-			buildContinuationPrompt: (result) => buildSmartContinuationPrompt(config, clients, {
-				summary: result?.summary || "",
-				recentMessages: getMessagesFromSessionBranch(ctx),
-			}),
 		});
 		setMorphFooterStatus(ctx);
 	});
@@ -1212,8 +1276,9 @@ export async function registerMorphExtension(pi) {
 	});
 
 	pi.registerCommand("morph_test_keys", {
-		description: "Test all configured Morph API keys and quarantine invalid keys for the cooldown window",
+		description: "Test all configured Morph API keys and permanently remove invalid keys from the active pool",
 		handler: async (_args, ctx) => {
+			config = getMorphConfig(process.cwd());
 			const progressLines = [];
 			const publishProgress = (message, level = "info") => {
 				progressLines.push(message);
@@ -1221,10 +1286,26 @@ export async function registerMorphExtension(pi) {
 				safeSetStatus(ctx, "morph_test_keys", message);
 				safeNotify(ctx, message, level);
 			};
-			publishProgress(`Testing all Morph API keys... 0/${config.apiKeys?.length || 0}`);
+			const formatPoolSummary = (label, summary) => {
+				const parts = [
+					`${label}: ${summary.activeCount} active`,
+					`${summary.blockedInvalid} invalid-blocked`,
+					`${summary.blockedRateLimited} rate-limited-blocked`,
+					`${summary.archivedInvalidCount} invalid-archived`,
+					`${summary.archivedRateLimitedCount} rate-limited-archived`,
+					`${summary.knownCount} known`,
+					`global-cooldown=${summary.globallyRateLimited ? `${Math.ceil(summary.globalCooldownMs / 1000)}s` : "off"}`,
+				];
+				return parts.join(", ");
+			};
+			const beforeSummary = summarizeApiKeyPool(config, { statePath: config.apiKeyStatePath });
+			publishProgress(formatPoolSummary("Pool before test", beforeSummary));
+			publishProgress(`Testing all Morph API keys... 0/${config.allKnownApiKeys?.length || config.apiKeys?.length || 0}`);
 			let testedCount = 0;
 			let okCount = 0;
 			let invalidCount = 0;
+			let rateLimitedCount = 0;
+			let skippedCount = 0;
 			let failedCount = 0;
 			const message = (await testAllMorphApiKeys(config, clients, (progress) => {
 				if (progress.phase === "running") {
@@ -1234,16 +1315,28 @@ export async function registerMorphExtension(pi) {
 				if (progress.phase === "result") {
 					testedCount += 1;
 					if (progress.status === "ok") okCount += 1;
-					else if (["invalid", "rate_limited"].includes(progress.status)) invalidCount += 1;
+					else if (progress.status === "invalid") invalidCount += 1;
+					else if (progress.status === "rate_limited") rateLimitedCount += 1;
+					else if (progress.status === "skipped") skippedCount += 1;
 					else failedCount += 1;
+					if (progress.status === "skipped") return;
+					if (progress.status === "rate_limited") {
+						const blockedUntil = progress.line.match(/blockedUntil=\S+/)?.[0] || "";
+						publishProgress(`${progress.index}/${progress.total} rate_limited: ${progress.fingerprint}${blockedUntil ? ` ${blockedUntil}` : ""}`, "warning");
+						return;
+					}
 					const level = progress.status === "ok" ? "info" : progress.status === "invalid" ? "warning" : "error";
 					publishProgress(`${progress.index}/${progress.total} ${progress.status}: ${progress.line}`, level);
 				}
 			})).join("\n");
+			config = getMorphConfig(process.cwd());
+			const afterSummary = summarizeApiKeyPool(config, { statePath: config.apiKeyStatePath });
+			const afterLine = formatPoolSummary("Pool after test", afterSummary);
+			publishProgress(afterLine);
 			if (ctx.hasUI) {
-				const finalSummary = `done: ${testedCount} tested, ${okCount} valid, ${invalidCount} invalid/rate-limited, ${failedCount} failed`;
+				const finalSummary = `done: ${testedCount} progress events, ${okCount} valid, ${invalidCount} invalid, ${rateLimitedCount} rate-limited, ${failedCount} failed, ${skippedCount} skipped`;
 				safeSetStatus(ctx, "morph_test_keys", finalSummary);
-				safeNotify(ctx, `${message}\n${finalSummary}`, "info");
+				safeNotify(ctx, `${afterLine}\n${message}\n${finalSummary}`, "info");
 				return;
 			}
 			return { content: [{ type: "text", text: [...progressLines, message].join("\n") }] };
@@ -1295,7 +1388,11 @@ export async function registerMorphExtension(pi) {
 			if (!trimmed) {
 				const prompt = buildMorphAutotestLauncherPrompt();
 				try {
-					pi.sendUserMessage(prompt, { deliverAs: "followUp", triggerTurn: true });
+					pi.sendUserMessage(prompt, {
+						deliverAs: "followUp",
+						streamingBehavior: "followUp",
+						triggerTurn: true,
+					});
 					return {
 						content: [{
 							type: "text",
@@ -1538,5 +1635,3 @@ export async function registerMorphExtension(pi) {
 		return { content: [{ type: "text", text: reportContent }] };
 	}
 }
-
-

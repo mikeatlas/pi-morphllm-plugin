@@ -1,12 +1,11 @@
 import crypto from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 function sanitizeProfileText(value) {
     return typeof value === "string" ? value.trim() : "";
 }
 function getDefaultProfileRegistryPath() {
-    return path.resolve(os.homedir(), ".pi/agent/morph-profiles.json");
+    return "~/.pi/morph/morph-profiles.json";
 }
 function normalizeProfileEntry(entry) {
     if (!entry || typeof entry !== "object")

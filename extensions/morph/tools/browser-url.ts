@@ -1,7 +1,9 @@
 import { Type } from "typebox";
 import { resolveProfileExecution } from "../profiles.js";
 import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
+import { withProxyEnvironment } from "../proxy.js";
 import { errorResult, renderMorphCall, renderMorphResult, textResult } from "../result.js";
+import { suppressMorphSdkNoise } from "./warpgrep.js";
 import { appendRuntimeNotes, buildToolRuntimeNotes } from "../utils.js";
 import {
 	buildRecordingSummaryLines,
@@ -131,8 +133,9 @@ export function buildMorphBrowserUrlTool(config, clients) {
 				const failover = await withApiKeyFailover(config, clients, "morph", {
 					toolLabel: "Morph browser automation",
 					preferredApiKey: profileResolution.selectedApiKey || null,
-				}, async ({ client, apiKey }) => {
+				}, async ({ client, apiKey, proxyUrl }) => {
 					activeApiKey = apiKey;
+					return withProxyEnvironment(proxyUrl, async () => suppressMorphSdkNoise(async () => {
 					taskHandle = await client.browser.createTask({
 						url: params.url,
 						task: params.task,
@@ -161,6 +164,7 @@ export function buildMorphBrowserUrlTool(config, clients) {
 						}
 					}
 					return { taskHandle, taskResult, recording, webp };
+					}));
 				});
 				taskHandle = failover.result.taskHandle;
 				taskResult = failover.result.taskResult;

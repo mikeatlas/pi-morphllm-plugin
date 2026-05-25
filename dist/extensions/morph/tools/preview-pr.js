@@ -1,6 +1,8 @@
 import { Type } from "typebox";
 import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
+import { withProxyEnvironment } from "../proxy.js";
 import { errorResult, renderMorphCall, renderMorphResult, textResult } from "../result.js";
+import { suppressMorphSdkNoise } from "./warpgrep.js";
 import { appendRuntimeNotes, buildToolRuntimeNotes } from "../utils.js";
 import { buildCheckRunText, buildGlanceCommentBody, buildRecordingSummaryLines, selectPreviewDeployment, summarizeMorphTask, waitForMorphTaskCompletion, } from "./browser-shared.js";
 function buildClientUnavailableError(clients, fallbackHint) {
@@ -79,60 +81,62 @@ export function buildMorphGlancePrTool(config, clients) {
             let comment = null;
             let activeClient = null;
             try {
-                await withApiKeyFailover(config, clients, "morph", { toolLabel: "Morph preview testing" }, async ({ client, apiKey }) => {
+                await withApiKeyFailover(config, clients, "morph", { toolLabel: "Morph preview testing" }, async ({ client, apiKey, proxyUrl }) => {
                     activeApiKey = apiKey;
                     activeClient = client;
-                    pr = await client.github.pullRequests.get({
-                        owner: params.owner,
-                        repo: params.repo,
-                        number: params.prNumber,
-                        installationId,
-                    });
-                    deployments = await client.github.deployments.list({
-                        owner: params.owner,
-                        repo: params.repo,
-                        sha: pr.headSha,
-                        installationId,
-                    });
-                    preview = selectPreviewDeployment(deployments, params.preferredEnvironment);
-                    if (!preview?.url) {
-                        return;
-                    }
-                    if (updateCheckRun) {
-                        checkRun = await client.github.checkRuns.create({
+                    return withProxyEnvironment(proxyUrl, async () => suppressMorphSdkNoise(async () => {
+                        pr = await client.github.pullRequests.get({
+                            owner: params.owner,
+                            repo: params.repo,
+                            number: params.prNumber,
+                            installationId,
+                        });
+                        deployments = await client.github.deployments.list({
                             owner: params.owner,
                             repo: params.repo,
                             sha: pr.headSha,
-                            name: "Morph Preview Test",
-                            status: "in_progress",
-                            title: "Testing preview deployment...",
-                            summary: `Running Morph browser automation against ${preview.url}`,
                             installationId,
                         });
-                    }
-                    taskHandle = await client.browser.createTask({
-                        url: preview.url,
-                        diff: pr.diff,
-                        task: taskText,
-                        recordVideo,
-                        maxSteps: params.maxSteps,
-                        repoFullName: `${params.owner}/${params.repo}`,
-                        externalId: `PR-${params.owner}-${params.repo}-${params.prNumber}-${String(pr.headSha || "unknown").slice(0, 12)}`,
-                    });
-                    taskResult = await waitForMorphTaskCompletion(taskHandle, config.previewBrowserTimeoutMs, pollInterval);
-                    const recordingId = taskResult?.recordingId || taskHandle?.recordingId;
-                    if (recordingId && recordVideo) {
-                        recording = await client.browser.waitForRecording(recordingId, {
-                            timeout: config.previewBrowserTimeoutMs,
-                            pollInterval,
+                        preview = selectPreviewDeployment(deployments, params.preferredEnvironment);
+                        if (!preview?.url) {
+                            return;
+                        }
+                        if (updateCheckRun) {
+                            checkRun = await client.github.checkRuns.create({
+                                owner: params.owner,
+                                repo: params.repo,
+                                sha: pr.headSha,
+                                name: "Morph Preview Test",
+                                status: "in_progress",
+                                title: "Testing preview deployment...",
+                                summary: `Running Morph browser automation against ${preview.url}`,
+                                installationId,
+                            });
+                        }
+                        taskHandle = await client.browser.createTask({
+                            url: preview.url,
+                            diff: pr.diff,
+                            task: taskText,
+                            recordVideo,
+                            maxSteps: params.maxSteps,
+                            repoFullName: `${params.owner}/${params.repo}`,
+                            externalId: `PR-${params.owner}-${params.repo}-${params.prNumber}-${String(pr.headSha || "unknown").slice(0, 12)}`,
                         });
-                        try {
-                            webp = await recording.getWebp({ maxSizeMb: 5 });
+                        taskResult = await waitForMorphTaskCompletion(taskHandle, config.previewBrowserTimeoutMs, pollInterval);
+                        const recordingId = taskResult?.recordingId || taskHandle?.recordingId;
+                        if (recordingId && recordVideo) {
+                            recording = await client.browser.waitForRecording(recordingId, {
+                                timeout: config.previewBrowserTimeoutMs,
+                                pollInterval,
+                            });
+                            try {
+                                webp = await recording.getWebp({ maxSizeMb: 5 });
+                            }
+                            catch {
+                                webp = null;
+                            }
                         }
-                        catch {
-                            webp = null;
-                        }
-                    }
+                    }));
                 });
             }
             catch (error) {

@@ -73,13 +73,13 @@ test("supports baseApi alias from JSON config", async () => {
 	}
 });
 
-test("prefers global ~/.pi/agent/morph.json over project files", async () => {
+test("prefers global ~/.pi/morph/morph.json over project files", async () => {
 	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
 	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-config-"));
-	await mkdir(path.join(tempHome, ".pi", "agent"), { recursive: true });
+	await mkdir(path.join(tempHome, ".pi", "morph"), { recursive: true });
 	await mkdir(path.join(tempDir, ".pi"), { recursive: true });
 	await writeFile(
-		path.join(tempHome, ".pi", "agent", "morph.json"),
+		path.join(tempHome, ".pi", "morph", "morph.json"),
 		JSON.stringify({
 			apiKey: "global-key",
 			baseUrl: "https://global.example.com/",
@@ -109,19 +109,19 @@ test("prefers global ~/.pi/agent/morph.json over project files", async () => {
 		assert.equal(config.browserTimeoutMs, 300000);
 		assert.equal(config.browserRecordingTimeoutMs, 300000);
 		assert.equal(config.previewBrowserTimeoutMs, 300000);
-		assert.equal(config.profileRegistryPath, path.join(tempHome, ".pi", "agent", "morph-profiles.json"));
+		assert.equal(config.profileRegistryPath, path.join(tempHome, ".pi", "morph", "morph-profiles.json"));
 		assert.equal(config.routing.editMode, "force");
 		assert.equal(config.routing.codebaseSearchMode, "force");
 		assert.equal(config.routing.githubSearchMode, "force");
 		assert.equal(config.routing.fallbackToNativeTools, true);
-		assert.equal(config.invalidApiKeyCooldownMs, 14 * 24 * 60 * 60 * 1000);
-		assert.ok(config.apiKeyStatePath.endsWith(path.join(".pi", "agent", "morph-api-keys.json")) || config.apiKeyStatePath.includes("pi-morph-api-keys-"));
+		assert.equal(config.invalidApiKeyCooldownMs, Infinity);
+		assert.ok(config.apiKeyStatePath.endsWith(path.join(".pi", "morph", "morph-api-keys.json")) || config.apiKeyStatePath.includes("pi-morph-api-keys-"));
 		assert.equal(config.fastModel.enabled, true);
 		assert.equal(config.fastModel.model, "morph-qwen36-27b");
 		assert.deepEqual(config.fastModel.fallbackModels, ["morph-qwen35-397b"]);
 		assert.equal(config.fastModel.timeoutMs, 30000);
 		assert.equal(config.fastModel.errorClassifierEnabled, true);
-		assert.equal(config.fastModel.smartContinuationEnabled, true);
+		assert.equal(config.fastModel.contextResearchDistillationEnabled, true);
 		assert.equal(config.fastModel.repairSuggestionsEnabled, true);
 		assert.equal(config.contextResearchEnabled, true);
 		assert.equal(config.contextResearchMaxContexts, 12);
@@ -133,7 +133,7 @@ test("prefers global ~/.pi/agent/morph.json over project files", async () => {
 		assert.equal(config.compactIncludeLineRanges, true);
 		assert.equal(
 			config.configPath,
-			path.join(tempHome, ".pi", "agent", "morph.json"),
+			path.join(tempHome, ".pi", "morph", "morph.json"),
 		);
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;
@@ -171,7 +171,7 @@ test("loads config from .pi/morph.json when global config is absent", async () =
 		assert.equal(config.browserTimeoutMs, 300000);
 		assert.equal(config.browserRecordingTimeoutMs, 300000);
 		assert.equal(config.previewBrowserTimeoutMs, 300000);
-		assert.equal(config.profileRegistryPath, path.join(tempHome, ".pi", "agent", "morph-profiles.json"));
+		assert.equal(config.profileRegistryPath, path.join(tempHome, ".pi", "morph", "morph-profiles.json"));
 		assert.equal(config.warpGrepTimeoutMs, 12345);
 		assert.equal(config.warpGrepMaxKeyAttempts, 5);
 		assert.equal(config.routing.editMode, "force");
@@ -231,7 +231,7 @@ test("ensureMorphConfigFile creates global config by default", async () => {
 	const mod = await import(
 		`../extensions/morph/config.js?${Date.now()}-${Math.random()}`
 	);
-	const targetPath = path.join(tempHome, ".pi", "agent", "morph.json");
+	const targetPath = path.join(tempHome, ".pi", "morph", "morph.json");
 
 	const previousHome = process.env.HOME;
 	process.env.HOME = tempHome;
@@ -242,6 +242,9 @@ test("ensureMorphConfigFile creates global config by default", async () => {
 		const raw = await readFile(targetPath, "utf8");
 		const json = JSON.parse(raw);
 		assert.equal("baseUrl" in json, false);
+		assert.equal(json.proxyEnabled, false);
+		assert.equal("proxyFile" in json, false);
+		assert.equal(json.proxyStrategy, "round-robin");
 		assert.equal(json.routing.editMode, "force");
 		assert.equal(json.routing.codebaseSearchMode, "force");
 		assert.equal(json.routing.githubSearchMode, "force");
@@ -253,7 +256,7 @@ test("ensureMorphConfigFile creates global config by default", async () => {
 		assert.equal(json.contextResearchMaxContexts, 12);
 		assert.equal(json.contextResearchMaxInputChars, 80000);
 		assert.equal(json.contextResearchMaxOutputChars, 6000);
-		assert.equal(json.profileRegistryPath, path.join(tempHome, ".pi", "agent", "morph-profiles.json"));
+		assert.equal(json.profileRegistryPath, "~/.pi/morph/morph-profiles.json");
 		assert.equal(typeof json.compactQuery, "string");
 		assert.equal(json.compactIncludeMarkers, true);
 		assert.equal(json.compactIncludeLineRanges, true);
@@ -290,6 +293,52 @@ test("parses browser, preview browser timeouts, and profile registry path from c
 		assert.equal(config.previewPrEnabled, false);
 		assert.equal(config.previewBrowserTimeoutMs, 45000);
 		assert.equal(config.profileRegistryPath, path.join(tempDir, "state", "profiles.json"));
+	} finally {
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		await rm(tempHome, { recursive: true, force: true });
+		await rm(tempDir, { recursive: true, force: true });
+	}
+});
+
+test("parses fixed proxy file entries from Morph home", async () => {
+	const tempDir = await mkdtemp(path.join(os.tmpdir(), "pi-morph-config-"));
+	const tempHome = await mkdtemp(path.join(os.tmpdir(), "pi-morph-home-"));
+	const previousHome = process.env.HOME;
+	process.env.HOME = tempHome;
+	await mkdir(path.join(tempHome, ".pi", "morph"), { recursive: true });
+	await writeFile(
+		path.join(tempHome, ".pi", "morph", "morp_proxy.txt"),
+		[
+			"# ignored",
+			"http://user:pass@proxy-a.example:8080/",
+			"https://proxy-b.example:8443",
+			"not a url",
+		].join("\n"),
+		"utf8",
+	);
+	await writeFile(
+		path.join(tempDir, "morph.config.json"),
+		JSON.stringify({
+			proxyEnabled: true,
+			proxyFile: "ignored.txt",
+			proxyStrategy: "random",
+			proxyUrl: "http://inline.example:9000",
+			proxies: ["http://inline-b.example:9000"],
+		}),
+		"utf8",
+	);
+	try {
+		const config = await loadConfig(tempDir);
+		assert.equal(config.proxyEnabled, true);
+		assert.equal(config.proxyFile, path.join(tempHome, ".pi", "morph", "morp_proxy.txt"));
+		assert.equal(config.proxyStrategy, "random");
+		assert.deepEqual(config.proxyUrls, [
+			"http://user:pass@proxy-a.example:8080/",
+			"https://proxy-b.example:8443/",
+		]);
+		assert.equal(config.maskedProxyUrl, "http://***:***@proxy-a.example:8080/");
+		assert.equal(config.maskedProxyUrls[1], "https://proxy-b.example:8443/");
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;
 		else process.env.HOME = previousHome;
@@ -441,8 +490,7 @@ test("fastModel config is parsed from JSON config", async () => {
 				timeoutMs: 12000,
 				errorClassifierEnabled: false,
 				errorClassifierConfidenceThreshold: 0.9,
-				smartContinuationEnabled: false,
-				smartContinuationMaxChars: 320,
+				contextResearchDistillationEnabled: false,
 				repairSuggestionsEnabled: false,
 			},
 		}),
@@ -462,8 +510,7 @@ test("fastModel config is parsed from JSON config", async () => {
 		assert.equal(config.fastModel.timeoutMs, 12000);
 		assert.equal(config.fastModel.errorClassifierEnabled, false);
 		assert.equal(config.fastModel.errorClassifierConfidenceThreshold, 0.9);
-		assert.equal(config.fastModel.smartContinuationEnabled, false);
-		assert.equal(config.fastModel.smartContinuationMaxChars, 320);
+		assert.equal(config.fastModel.contextResearchDistillationEnabled, false);
 		assert.equal(config.fastModel.repairSuggestionsEnabled, false);
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;
@@ -485,7 +532,6 @@ test("saveMorphConfig deep-merges fastModel patches", async () => {
 			fastModel: {
 				enabled: false,
 				model: "morph-dsv4flash",
-				smartContinuationEnabled: false,
 			},
 		}),
 		"utf8",
@@ -502,7 +548,6 @@ test("saveMorphConfig deep-merges fastModel patches", async () => {
 		assert.deepEqual(raw.fastModel, {
 			enabled: true,
 			model: "morph-dsv4flash",
-			smartContinuationEnabled: false,
 		});
 	} finally {
 		if (previousHome === undefined) delete process.env.HOME;

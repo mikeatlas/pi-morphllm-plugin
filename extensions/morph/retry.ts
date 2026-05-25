@@ -1,4 +1,15 @@
-import { isApiKeyBlocked, isAuthError, isRateLimitError, markApiKeyInvalid, markApiKeyRateLimited } from "./api-keys.js";
+import {
+	getGlobalRateLimitCooldownMs,
+	isApiKeyBlocked,
+	isAuthError,
+	isGloballyRateLimited,
+	isRateLimitError,
+	markApiKeyInvalid,
+	markApiKeyRateLimited,
+	markGlobalRateLimited,
+	waitForGlobalRateLimit,
+} from "./api-keys.js";
+import { isProxyError, markProxyFailed } from "./proxy.js";
 
 function uniqueApiKeys(apiKeys) {
 	return [...new Set((apiKeys || []).filter(Boolean))];
@@ -11,40 +22,72 @@ function buildOrderedApiKeys(config, preferredApiKey = null) {
 	return [preferredApiKey, ...remaining];
 }
 
-export function getBlockedApiKeyMessage(toolLabel) {
-	return `${toolLabel} unavailable: all configured API keys are currently blocked after authentication failures or rate limits. Run /morph_test_keys to re-test invalid keys, or wait for rate-limit cooldowns to expire.`;
+function getProxyAttemptLimit(config, orderedApiKeys, options: any = {}) {
+	if (Number.isFinite(options?.maxAttempts)) return Math.max(1, Math.floor(options.maxAttempts));
+	if (!config.proxyEnabled) return orderedApiKeys.length;
+	const proxyCount = Math.max(1, (config.proxyUrls || []).length || 1);
+	return Math.max(orderedApiKeys.length, orderedApiKeys.length * proxyCount);
 }
 
-function getExhaustedApiKeyMessage(toolLabel, authFailureCount, rateLimitCount) {
+export function getBlockedApiKeyMessage(toolLabel) {
+	return `${toolLabel} unavailable: all configured API keys are currently blocked after authentication failures or rate limits. Invalid keys are permanently disabled; use /morph_test_keys to review current key health and wait for rate-limit cooldowns to expire.`;
+}
+
+export function getExhaustedApiKeyMessage(toolLabel, authFailureCount, rateLimitCount, scopeHint = null, proxyFailureCount = 0) {
 	const parts = [];
 	if (authFailureCount > 0) parts.push(`${authFailureCount} auth failure(s)`);
 	if (rateLimitCount > 0) parts.push(`${rateLimitCount} rate-limit failure(s)`);
+	if (proxyFailureCount > 0) parts.push(`${proxyFailureCount} proxy failure(s)`);
 	const detail = parts.length ? ` after ${parts.join(" and ")}` : "";
-	return `${toolLabel} unavailable: no configured API key succeeded${detail}. Invalid/rate-limited keys were blocked automatically. Run /morph_test_keys to refresh key status or add a valid Morph API key.`;
+	const hint = scopeHint ? ` Scope hint: ${scopeHint}.` : "";
+	return `${toolLabel} unavailable: no configured API key/proxy combination succeeded${detail}.${hint} Invalid/rate-limited keys and failed proxies were blocked automatically. Run /morph_test_keys to refresh key status, wait for cooldowns, or add a valid Morph API key/proxy.`;
+}
+
+function buildRateLimitScopeHint(rateLimitCount, attemptedCount, hadGlobalCooldown) {
+	if (rateLimitCount <= 0) return null;
+	if (hadGlobalCooldown) return "likely global/provider-level limit";
+	if (attemptedCount <= 1) return "likely per-key limit";
+	if (rateLimitCount >= Math.max(2, attemptedCount)) return "likely global or account-tier limit";
+	return "likely mixed limit (key + provider throttling)";
 }
 
 export async function withApiKeyFailover(config, clients, clientName, options, operation) {
+	let hadGlobalCooldown = false;
+	if (isGloballyRateLimited({ statePath: config.apiKeyStatePath })) {
+		hadGlobalCooldown = true;
+		await waitForGlobalRateLimit({ statePath: config.apiKeyStatePath });
+	}
+
 	const preferredApiKey = options?.preferredApiKey || null;
 	const orderedApiKeys = buildOrderedApiKeys(config, preferredApiKey);
-	const maxAttempts = Number.isFinite(options?.maxAttempts) ? Math.max(1, Math.floor(options.maxAttempts)) : orderedApiKeys.length;
+	if (orderedApiKeys.length === 0) {
+		const noKeysError = new Error(getBlockedApiKeyMessage(options?.toolLabel || clientName));
+		(noKeysError as any).allKeysBlocked = true;
+		(noKeysError as any).attemptedApiKeys = [];
+		throw noKeysError;
+	}
+	const maxAttempts = getProxyAttemptLimit(config, orderedApiKeys, options);
 	const stopOnAuthError = options?.stopOnAuthError === true;
 	const stopOnRateLimit = options?.stopOnRateLimit === true;
 	const attempted = [];
 	let lastError = null;
 	let authFailureCount = 0;
 	let rateLimitCount = 0;
+	let proxyFailureCount = 0;
 
-	for (const apiKey of orderedApiKeys.slice(0, maxAttempts)) {
+	for (let attemptIndex = 0; attemptIndex < maxAttempts; attemptIndex += 1) {
+		const apiKey = orderedApiKeys[attemptIndex % orderedApiKeys.length];
 		const selected = clients?.[clientName]?.withSelectedApiKey?.(apiKey);
 		const client = selected?.client || null;
 		if (!client) continue;
 		attempted.push(selected.apiKey || apiKey);
 		try {
-			const result = await operation({ client, apiKey: selected.apiKey || apiKey, attempt: attempted.length });
+			const result = await operation({ client, apiKey: selected.apiKey || apiKey, proxyUrl: selected.proxyUrl || null, attempt: attempted.length });
 			return {
 				ok: true,
 				result,
 				apiKey: selected.apiKey || apiKey,
+				proxyUrl: selected.proxyUrl || null,
 				attempted,
 				authFailureCount,
 				rateLimitCount,
@@ -67,20 +110,39 @@ export async function withApiKeyFailover(config, clients, clientName, options, o
 				markApiKeyRateLimited(selected.apiKey || apiKey, error, {
 					statePath: config.apiKeyStatePath,
 					cooldownMs: config.rateLimitCooldownMs,
+					apiKeyFile: config.apiKeyFile,
+					rateLimitedApiKeyFile: config.rateLimitedApiKeyFile,
+				});
+				markGlobalRateLimited(error, {
+					statePath: config.apiKeyStatePath,
+					cooldownMs: config.rateLimitCooldownMs,
 				});
 				if (stopOnRateLimit) break;
+				continue;
+			}
+			if (selected.proxyUrl && isProxyError(error)) {
+				proxyFailureCount += 1;
+				markProxyFailed(selected.proxyUrl, error, {
+					statePath: config.proxyStatePath,
+					cooldownMs: config.proxyFailureCooldownMs,
+				});
 				continue;
 			}
 			throw error;
 		}
 	}
 
-	if (lastError && (authFailureCount > 0 || rateLimitCount > 0)) {
-		const exhaustedError = new Error(getExhaustedApiKeyMessage(options?.toolLabel || clientName, authFailureCount, rateLimitCount));
+	if (lastError && (authFailureCount > 0 || rateLimitCount > 0 || proxyFailureCount > 0)) {
+		const scopeHint = buildRateLimitScopeHint(rateLimitCount, attempted.length, hadGlobalCooldown);
+		const exhaustedError = new Error(getExhaustedApiKeyMessage(options?.toolLabel || clientName, authFailureCount, rateLimitCount, scopeHint, proxyFailureCount));
 		(exhaustedError as any).allKeysBlocked = true;
 		(exhaustedError as any).attemptedApiKeys = attempted;
 		(exhaustedError as any).authFailureCount = authFailureCount;
 		(exhaustedError as any).rateLimitCount = rateLimitCount;
+		(exhaustedError as any).proxyFailureCount = proxyFailureCount;
+		(exhaustedError as any).rateLimitScopeHint = scopeHint;
+		(exhaustedError as any).hadGlobalCooldown = hadGlobalCooldown;
+		(exhaustedError as any).globalCooldownMs = getGlobalRateLimitCooldownMs({ statePath: config.apiKeyStatePath });
 		throw exhaustedError;
 	}
 

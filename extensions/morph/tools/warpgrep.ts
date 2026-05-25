@@ -6,7 +6,8 @@ import {
 	lookupGitHubRepository,
 	resolvePublicRepoLocator,
 } from "../github.js";
-import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
+import { getExhaustedApiKeyMessage, withApiKeyFailover } from "../retry.js";
+import { withProxyEnvironment } from "../proxy.js";
 import { errorResult, renderMorphCall, renderMorphResult, textResult } from "../result.js";
 import {
 	appendRuntimeNotes,
@@ -28,6 +29,68 @@ function hasRipgrepAvailable() {
 		shell: false,
 	});
 	return result.status === 0;
+}
+
+function normalizeWarpGrepStreamFailure(result) {
+	if (result?.success !== false) return null;
+	const rawError = result.error || result.reason || "WarpGrep failed";
+	throw buildWarpGrepFailureError(rawError);
+}
+
+function buildWarpGrepFailureError(rawError) {
+	const text = String(rawError || "WarpGrep failed");
+	const error: any = new Error(text);
+	if (/401|403|unauthorized|forbidden|invalid api key|authentication/i.test(text)) {
+		error.status = /403|forbidden/i.test(text) ? 403 : 401;
+	}
+	if (/429|rate limit|too many requests|quota exceeded/i.test(text)) {
+		error.status = 429;
+	}
+	return error;
+}
+
+export function isMorphSdkNoise(args) {
+	const text = args
+		.map((value) => (typeof value === "string" ? value : (() => {
+			try {
+				return JSON.stringify(value);
+			} catch {
+				return String(value);
+			}
+		})()))
+		.join(" ");
+	return /\[WarpGrep\]|\[warp_grep\]|model_call_error|processAgentResult failed|Morph API call failed on turn/i.test(text);
+}
+
+export async function suppressMorphSdkNoise<T>(operation: () => Promise<T>, matcher = isMorphSdkNoise): Promise<T> {
+	const originalError = console.error;
+	const originalWarn = console.warn;
+	console.error = (...args) => {
+		if (matcher(args)) return;
+		originalError(...args);
+	};
+	console.warn = (...args) => {
+		if (matcher(args)) return;
+		originalWarn(...args);
+	};
+	try {
+		return await operation();
+	} finally {
+		console.error = originalError;
+		console.warn = originalWarn;
+	}
+}
+
+function formatFailoverError(toolLabel, error, fallbackHint) {
+	if (!error?.allKeysBlocked) return null;
+	const message = getExhaustedApiKeyMessage(
+		toolLabel,
+		error.authFailureCount || 0,
+		error.rateLimitCount || 0,
+		error.rateLimitScopeHint || null,
+		error.proxyFailureCount || 0,
+	);
+	return `${message} Fallback: ${fallbackHint}`;
 }
 
 export function buildWarpGrepTool(config, clients) {
@@ -73,32 +136,26 @@ export function buildWarpGrepTool(config, clients) {
 
 			try {
 				let selectedApiKey = null;
-				const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: "WarpGrep", maxAttempts: config.warpGrepMaxKeyAttempts || 5 }, async ({ client, apiKey }) => {
+				const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: "WarpGrep", maxAttempts: config.warpGrepMaxKeyAttempts || 5 }, async ({ client, apiKey, proxyUrl }) => {
 					selectedApiKey = apiKey;
-					const generator = client.execute({
-						searchTerm: params.search_term,
-						repoRoot: ctx.cwd,
-						streamSteps: true,
-					});
+					return withProxyEnvironment(proxyUrl, async () => suppressMorphSdkNoise(async () => {
+						const generator = client.execute({
+							searchTerm: params.search_term,
+							repoRoot: ctx.cwd,
+							streamSteps: false,
+						});
 
-					let result;
-					for (;;) {
-						const next = await generator.next();
-					if (next.done) {
-						result = next.value;
-						break;
-					}
-						_onUpdate?.(
-							textResult(formatWarpGrepStep(next.value), {
-								provider: "morph",
-								baseUrl: config.baseUrl,
-								searchTerm: params.search_term,
-								apiKey: selectedApiKey,
-								streaming: true,
-							}),
-						);
-					}
-					return result;
+						let result;
+						for (;;) {
+							const next = await generator.next();
+							if (next.done) {
+								result = next.value;
+								break;
+							}
+						}
+						normalizeWarpGrepStreamFailure(result);
+						return result;
+					}));
 				});
 
 				return textResult(formatWarpGrepResult(failover.result), {
@@ -108,11 +165,13 @@ export function buildWarpGrepTool(config, clients) {
 					apiKey: failover.apiKey,
 				});
 			} catch (error) {
-				if (error?.allKeysBlocked) {
-					return errorResult(`${getBlockedApiKeyMessage("WarpGrep")} Fallback: use bash with rg and then read matching files.`);
-				}
+				const failoverMessage = formatFailoverError("WarpGrep", error, "use bash with rg and then read matching files.");
+				if (failoverMessage) return errorResult(failoverMessage);
+				const failureKind = error?.status === 401 || error?.status === 403
+					? "authentication failed for the selected Morph API key"
+					: "search failed";
 				return errorResult(
-					`WarpGrep search failed: ${error.message}. Fallback: use bash with rg and then read matching files.`,
+					`WarpGrep ${failureKind}: ${error.message}. Fallback: use bash with rg and then read matching files.`,
 				);
 			}
 		},
@@ -185,48 +244,41 @@ export function buildWarpGrepGithubTool(config, clients) {
 
 			try {
 				let selectedApiKey = null;
-				const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: "WarpGrep GitHub", maxAttempts: config.warpGrepMaxKeyAttempts || 5 }, async ({ client, apiKey }) => {
+				const failover = await withApiKeyFailover(config, clients, "warpGrep", { toolLabel: "WarpGrep GitHub", maxAttempts: config.warpGrepMaxKeyAttempts || 5 }, async ({ client, apiKey, proxyUrl }) => {
 					selectedApiKey = apiKey;
-					const stream = client.searchGitHub({
-						searchTerm: params.search_term,
-						github: locator.repo,
-						branch: params.branch,
-						streamSteps: true,
-					});
-					let result;
-					for (;;) {
-						const next = await stream.next();
-					if (next.done) {
-						result = next.value;
-						break;
-					}
-						_onUpdate?.(
-							textResult(formatWarpGrepStep(next.value), {
-								provider: "morph",
-								baseUrl: config.baseUrl,
-								repository: locator.repo,
-								searchTerm: params.search_term,
-								apiKey: selectedApiKey,
-								streaming: true,
-							}),
-						);
-					}
+					return withProxyEnvironment(proxyUrl, async () => suppressMorphSdkNoise(async () => {
+						const stream = client.searchGitHub({
+							searchTerm: params.search_term,
+							github: locator.repo,
+							branch: params.branch,
+							streamSteps: false,
+						});
+						let result;
+						for (;;) {
+							const next = await stream.next();
+							if (next.done) {
+								result = next.value;
+								break;
+							}
+						}
 
-					if (!result.success) {
-					const suggestions = await fetchGitHubRepoSuggestions(
-						locator.repo,
-						params.search_term,
-					).catch(() => []);
-					return errorResult(
-						formatPublicRepoResolutionFailure(
-							locator.repo,
-							result.error,
-							suggestions,
-						),
-					);
-				}
+						normalizeWarpGrepStreamFailure(result);
+						if (!result.success) {
+							const suggestions = await fetchGitHubRepoSuggestions(
+								locator.repo,
+								params.search_term,
+							).catch(() => []);
+							return errorResult(
+								formatPublicRepoResolutionFailure(
+									locator.repo,
+									result.error,
+									suggestions,
+								),
+							);
+						}
 
-					return result;
+						return result;
+					}));
 				});
 
 				return textResult(
@@ -240,19 +292,23 @@ export function buildWarpGrepGithubTool(config, clients) {
 					},
 				);
 			} catch (error) {
-				if (error?.allKeysBlocked) {
-					return errorResult(`${getBlockedApiKeyMessage("WarpGrep GitHub")} Fallback: use GitHub search/file tools or web search.`);
-				}
+				const failoverMessage = formatFailoverError("WarpGrep GitHub", error, "use GitHub search/file tools or web search.");
+				if (failoverMessage) return errorResult(failoverMessage);
 				const suggestions = await fetchGitHubRepoSuggestions(
 					locator.repo,
 					params.search_term,
 				).catch(() => []);
+				if (error?.status === 401 || error?.status === 403) {
+					return errorResult(
+						`WarpGrep GitHub authentication failed for the selected Morph API key: ${error.message}. Fallback: use GitHub search/file tools or web search.`,
+					);
+				}
 				return errorResult(
-					`${formatPublicRepoResolutionFailure(
+					formatPublicRepoResolutionFailure(
 						locator.repo,
 						error.message,
 						suggestions,
-					)}\n\nFallback: use GitHub search/file tools or web search.`,
+					),
 				);
 			}
 		},

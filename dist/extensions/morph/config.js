@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DEFAULT_API_KEY_STATE_PATH, DEFAULT_INVALID_API_KEY_COOLDOWN_MS, DEFAULT_INVALID_API_KEY_FILE, DEFAULT_RATE_LIMIT_COOLDOWN_MS } from "./api-keys.js";
+import { DEFAULT_API_KEY_STATE_PATH, DEFAULT_INVALID_API_KEY_COOLDOWN_MS, DEFAULT_INVALID_API_KEY_FILE, DEFAULT_RATE_LIMIT_COOLDOWN_MS, DEFAULT_RATE_LIMITED_API_KEY_FILE, purgeInvalidKeysFromFile } from "./api-keys.js";
 import { getDefaultProfileRegistryPath } from "./profiles.js";
+import { DEFAULT_PROXY_FAILURE_COOLDOWN_MS, DEFAULT_PROXY_STATE_PATH, getMaskedProxyUrl, loadProxyUrlsFromFile } from "./proxy.js";
 const DEFAULT_MORPH_BASE_URL = "https://api.morphllm.com";
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_WARPGREP_TIMEOUT_MS = 60000;
@@ -14,7 +15,12 @@ const EXISTING_CODE_MARKER = "// ... existing code ...";
 const MORPH_ROUTING_HINT_HEADER = "Morph plugin routing hints:";
 const READONLY_AGENTS = ["plan", "explore"];
 const MULTI_API_KEY_SENTINEL = "multiple";
-const DEFAULT_MULTI_API_KEY_FILE = path.resolve(os.homedir(), ".pi/agent/morph.env");
+const DEFAULT_MORPH_HOME = "~/.pi/morph";
+const DEFAULT_MULTI_API_KEY_FILE = "~/.pi/morph/morph.env";
+const DEFAULT_PROXY_FILE = "~/.pi/morph/morp_proxy.txt";
+function getMorphHomePath() {
+    return path.resolve(os.homedir(), ".pi/morph");
+}
 function defaultApiKeyStatePath(cwd = process.cwd()) {
     if (globalThis.__PI_MORPH_TEST_CLIENTS__ || process.env.npm_lifecycle_event === "test" || process.env.NODE_TEST_CONTEXT) {
         return path.join(os.tmpdir(), `pi-morph-api-keys-${process.pid}-${path.basename(cwd)}.json`);
@@ -59,7 +65,7 @@ function parseEnumValue(value, allowedValues, fallback) {
 }
 function getConfigCandidatePaths(cwd = process.cwd()) {
     return [
-        path.resolve(os.homedir(), ".pi/agent/morph.json"),
+        path.resolve(getMorphHomePath(), "morph.json"),
         path.resolve(cwd, ".pi/morph.json"),
         path.resolve(cwd, "morph.config.json"),
     ];
@@ -78,7 +84,7 @@ function loadJsonConfig(cwd = process.cwd()) {
     return { path: null, data: {} };
 }
 function resolveWritableConfigPath(_cwd) {
-    return path.resolve(os.homedir(), ".pi/agent/morph.json");
+    return path.resolve(getMorphHomePath(), "morph.json");
 }
 function resolveGlobalAgentsPath() {
     return path.resolve(os.homedir(), ".pi/agent/AGENTS.md");
@@ -142,11 +148,21 @@ function loadApiKeysFromFile(apiKeyFilePath) {
         .map(parseApiKeyLine)
         .filter(Boolean);
 }
+function loadApiKeyMetadataFromFile(apiKeyFilePath) {
+    if (!apiKeyFilePath || !existsSync(apiKeyFilePath))
+        return [];
+    return readFileSync(apiKeyFilePath, "utf8")
+        .split(/\r?\n/)
+        .map((line) => ({ raw: line, apiKey: parseApiKeyLine(line) }))
+        .filter((entry) => Boolean(entry.apiKey));
+}
 function buildDefaultJsonConfig() {
     return {
         apiKey: "",
-        apiKeyFile: DEFAULT_MULTI_API_KEY_FILE,
         apiKeyStrategy: "round-robin",
+        proxyEnabled: false,
+        proxyStrategy: "round-robin",
+        proxyFailureCooldownMs: DEFAULT_PROXY_FAILURE_COOLDOWN_MS,
         editEnabled: true,
         warpgrepEnabled: true,
         warpgrepGithubEnabled: true,
@@ -172,8 +188,7 @@ function buildDefaultJsonConfig() {
             timeoutMs: 30000,
             errorClassifierEnabled: true,
             errorClassifierConfidenceThreshold: 0.8,
-            smartContinuationEnabled: true,
-            smartContinuationMaxChars: 600,
+            contextResearchDistillationEnabled: true,
             repairSuggestionsEnabled: true,
         },
         profileRegistryPath: getDefaultProfileRegistryPath(),
@@ -238,28 +253,55 @@ export function getMorphConfig(cwd = process.cwd()) {
     const morphBaseUrl = trimTrailingSlash(configuredBaseUrl || DEFAULT_MORPH_BASE_URL);
     const routing = json.routing || {};
     const fastModel = json.fastModel || {};
+    const resolvedProxyFile = resolveConfigRelativePath(fileConfig.path, DEFAULT_PROXY_FILE, cwd);
+    const proxyUrls = [...new Set(loadProxyUrlsFromFile(resolvedProxyFile))];
     const singleApiKey = json.apiKey;
     const useMultipleApiKeys = typeof singleApiKey === "string" &&
         singleApiKey.trim().toLowerCase() === MULTI_API_KEY_SENTINEL;
-    const configuredApiKeyFile = useMultipleApiKeys
-        ? json.apiKeyFile ?? DEFAULT_MULTI_API_KEY_FILE
-        : json.apiKeyFile ?? null;
-    const resolvedApiKeyFile = resolveConfigRelativePath(fileConfig.path, configuredApiKeyFile, cwd);
-    const apiKeys = loadApiKeysFromFile(resolvedApiKeyFile);
+    const resolvedApiKeyFile = useMultipleApiKeys
+        ? resolveConfigRelativePath(fileConfig.path, DEFAULT_MULTI_API_KEY_FILE, cwd)
+        : null;
+    const resolvedRateLimitedApiKeyFile = resolveConfigRelativePath(fileConfig.path, json.rateLimitedApiKeyFile || DEFAULT_RATE_LIMITED_API_KEY_FILE, cwd);
+    // Purge permanently invalid keys from the active key file before loading
+    const resolvedStatePath = resolveConfigRelativePath(fileConfig.path, json.apiKeyStatePath || defaultApiKeyStatePath(cwd), cwd);
+    const resolvedInvalidApiKeyFile = resolveConfigRelativePath(fileConfig.path, json.invalidApiKeyFile || DEFAULT_INVALID_API_KEY_FILE, cwd);
+    if (resolvedApiKeyFile) {
+        purgeInvalidKeysFromFile({
+            statePath: resolvedStatePath,
+            apiKeyFile: resolvedApiKeyFile,
+            invalidApiKeyFile: resolvedInvalidApiKeyFile,
+        });
+    }
+    const activeApiKeyEntries = loadApiKeyMetadataFromFile(resolvedApiKeyFile);
+    const rateLimitedApiKeyEntries = loadApiKeyMetadataFromFile(resolvedRateLimitedApiKeyFile);
+    const apiKeys = activeApiKeyEntries.map((entry) => entry.apiKey);
+    const restorableRateLimitedApiKeys = rateLimitedApiKeyEntries.map((entry) => entry.apiKey);
     if (singleApiKey && !useMultipleApiKeys) {
         apiKeys.unshift(singleApiKey);
     }
     const uniqueApiKeys = [...new Set(apiKeys.filter(Boolean))];
+    const allKnownApiKeys = [...new Set([...uniqueApiKeys, ...restorableRateLimitedApiKeys.filter(Boolean)])];
     return {
         configPath: fileConfig.path,
         apiKey: uniqueApiKeys[0] || null,
         apiKeys: uniqueApiKeys,
+        allKnownApiKeys,
         apiKeyFile: resolvedApiKeyFile,
-        invalidApiKeyFile: resolveConfigRelativePath(fileConfig.path, json.invalidApiKeyFile || DEFAULT_INVALID_API_KEY_FILE, cwd),
-        apiKeyStatePath: resolveConfigRelativePath(fileConfig.path, json.apiKeyStatePath || defaultApiKeyStatePath(cwd), cwd),
+        invalidApiKeyFile: resolvedInvalidApiKeyFile,
+        rateLimitedApiKeyFile: resolvedRateLimitedApiKeyFile,
+        apiKeyStatePath: resolvedStatePath,
         invalidApiKeyCooldownMs: parseNumberValue(json.invalidApiKeyCooldownMs, DEFAULT_INVALID_API_KEY_COOLDOWN_MS),
         rateLimitCooldownMs: parseNumberValue(json.rateLimitCooldownMs, DEFAULT_RATE_LIMIT_COOLDOWN_MS),
         apiKeyStrategy: parseEnumValue(json.apiKeyStrategy, ["random", "round-robin"], "round-robin"),
+        proxyEnabled: parseBoolValue(json.proxyEnabled, false),
+        proxyFile: resolvedProxyFile,
+        proxyStrategy: parseEnumValue(json.proxyStrategy, ["random", "round-robin"], "round-robin"),
+        proxyStatePath: resolveConfigRelativePath(fileConfig.path, json.proxyStatePath || DEFAULT_PROXY_STATE_PATH, cwd),
+        proxyFailureCooldownMs: parseNumberValue(json.proxyFailureCooldownMs, DEFAULT_PROXY_FAILURE_COOLDOWN_MS),
+        proxyUrls,
+        proxyUrl: proxyUrls[0] || null,
+        maskedProxyUrls: proxyUrls.map(getMaskedProxyUrl).filter(Boolean),
+        maskedProxyUrl: getMaskedProxyUrl(proxyUrls[0]) || null,
         baseUrl: morphBaseUrl,
         fastApplyEnabled: parseBoolValue(json.editEnabled ?? json.fastApplyEnabled, true),
         warpgrepEnabled: parseBoolValue(json.warpgrepEnabled, true),
@@ -293,8 +335,7 @@ export function getMorphConfig(cwd = process.cwd()) {
             timeoutMs: parseNumberValue(fastModel.timeoutMs, 30000),
             errorClassifierEnabled: parseBoolValue(fastModel.errorClassifierEnabled, true),
             errorClassifierConfidenceThreshold: parseNumberValue(fastModel.errorClassifierConfidenceThreshold, 0.8),
-            smartContinuationEnabled: parseBoolValue(fastModel.smartContinuationEnabled, true),
-            smartContinuationMaxChars: parseNumberValue(fastModel.smartContinuationMaxChars, 600),
+            contextResearchDistillationEnabled: parseBoolValue(fastModel.contextResearchDistillationEnabled, true),
             repairSuggestionsEnabled: parseBoolValue(fastModel.repairSuggestionsEnabled, true),
         },
         profileRegistryPath: resolveConfigRelativePath(fileConfig.path, json.profileRegistryPath || getDefaultProfileRegistryPath(), cwd),
@@ -323,4 +364,4 @@ export function getMorphConfig(cwd = process.cwd()) {
         previewBrowserTimeoutMs: parseNumberValue(json.previewBrowserTimeoutMs, DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS),
     };
 }
-export { DEFAULT_MORPH_BASE_URL, DEFAULT_BROWSER_TIMEOUT_MS, DEFAULT_BROWSER_RECORDING_TIMEOUT_MS, DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS, getDefaultProfileRegistryPath, EXISTING_CODE_MARKER, MORPH_ROUTING_HINT_HEADER, READONLY_AGENTS, MORPH_AGENT_BLOCK_END, MORPH_AGENT_BLOCK_START, MORPH_AGENT_INSTRUCTION_BLOCK, };
+export { DEFAULT_MORPH_HOME, DEFAULT_MORPH_BASE_URL, DEFAULT_BROWSER_TIMEOUT_MS, DEFAULT_PROXY_FILE, DEFAULT_BROWSER_RECORDING_TIMEOUT_MS, DEFAULT_PREVIEW_BROWSER_TIMEOUT_MS, getDefaultProfileRegistryPath, EXISTING_CODE_MARKER, MORPH_ROUTING_HINT_HEADER, READONLY_AGENTS, MORPH_AGENT_BLOCK_END, MORPH_AGENT_BLOCK_START, MORPH_AGENT_INSTRUCTION_BLOCK, };

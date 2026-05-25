@@ -1,4 +1,6 @@
 import { Type } from "typebox";
+export declare function isMorphSdkNoise(args: any): boolean;
+export declare function suppressMorphSdkNoise<T>(operation: () => Promise<T>, matcher?: typeof isMorphSdkNoise): Promise<T>;
 export declare function buildWarpGrepTool(config: any, clients: any): {
     name: string;
     label: string;
