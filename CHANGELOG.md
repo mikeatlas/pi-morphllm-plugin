@@ -7,29 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-05-25
+
 ### Added
 - Added a TypeScript build pipeline with compiled runtime output under `dist`, separate compiled validation output under `dist-test`, and release validation wired through Mise.
-- Added modular TypeScript runtime files for clients, config, profiles, stats, results, paths, autotest, compact runtime, runtime prompts/status, and each Morph tool builder.
+- Added modular TypeScript runtime files for clients, config, profiles, proxy handling, stats, results, paths, autotest, compact runtime, runtime prompts/status, and each Morph tool builder.
 - Added package-entry coverage to verify the compiled Pi extension entrypoint imports from the npm package manifest.
 - Added `morph_browser_test_url` for direct URL browser automation with auth payload support, sticky profile reuse, recording controls, and configurable browser execution timeouts.
 - Added `morph_preview_test_pr` for PR-native preview validation with GitHub context, replacing the older Glance-oriented tool naming.
-- Added Morph profile registry and consolidated remote/local profile management under `/morph_profile <action>`, including `list`, `list-remote`, `register`, `remove`, `sync`, `create`, `update`, and `delete`.
 - Added `/morph_autotest` plus bundled `morph-autotest` and `morph-preview-pr` skills for URL-first test intake, subflow planning, and preview-focused browser validation workflows.
+- Added Morph profile registry and consolidated remote/local profile management under `/morph_profile <action>`, including `list`, `list-remote`, `register`, `remove`, `sync`, `create`, `update`, and `delete`.
+- Added HTTP proxy support for Morph API calls, including proxy rotation, blocked-proxy cooldown tracking, and proxy-aware retry/failover handling.
 - Added richer agent-facing routing guidance in the bundled prompt, README, and runtime notes so Pi can choose between FastApply, WarpGrep, browser tools, preview testing, and native fallbacks more predictably.
 
 ### Changed
 - Migrated extension source, tests, and validation scripts from legacy JavaScript/MJS to TypeScript while preserving the Node/Pi runtime as compiled JavaScript.
 - Changed the package and Pi extension entrypoint to `./dist/extensions/morph/index.js` so package installs load the compiled TypeScript runtime.
-- Updated direct Pi package references from the old `@mariozechner/*` scope to the new `@earendil-works/*` scope.
 - Split the former monolithic Morph runtime into focused modules, reducing `runtime-full.ts` to Pi registration glue while tool builders and compaction logic live in dedicated files.
 - Renamed PR preview references from `glance` to `preview` across commands, prompts, skills, package metadata, and documentation.
-- Expanded JSON config support to cover browser execution timeouts, preview browser timeouts, profile registry paths, compact marker toggles, and safer enum parsing defaults.
+- Moved default Morph config and state paths from `~/.pi/agent/*` to `~/.pi/morph/*`, including API key files, archived key files, proxy state, profile registry, and generated config defaults.
+- Changed multi-key handling to use fixed Morph home files such as `~/.pi/morph/morph.env`, `morph-invalid.env`, `morph-rate-limited.env`, and `morph-api-keys.json`.
+- Changed confirmed auth-failed API keys to be archived out of the active pool permanently instead of re-entering after a normal cooldown window.
+- Improved WarpGrep, compact, and browser-related failover behavior with clearer auth/rate-limit/proxy error handling, lower-noise SDK failure surfacing, and deterministic retry behavior.
+- Expanded JSON config support to cover browser execution timeouts, preview browser timeouts, compact marker toggles, profile registry paths, proxy settings, and safer enum parsing defaults.
 - Rebalanced Morph FastApply guidance across prompts, runtime notes, skills, and error messages so non-trivial existing-file edits prefer `morph_fastapply`, while native `edit` is reserved for tiny exact one-block replacements.
 - Trigger automatic Morph compaction immediately when an assistant turn fails with a model context overflow error such as `context_length_exceeded`, instead of waiting for the normal proactive compaction threshold.
 - Show a dedicated UI warning when auto compaction starts because the active model exceeded its context window.
 - Improved proactive auto compaction resiliency with better scheduling guards, callback recovery handling, and clearer skip behavior when automatic compaction is disabled or no serializable history is available.
 - Refined browser/profile behavior so repeated protected runs prefer sticky profile resolution, remote profile sync uses deterministic active-key selection, and remote profile updates do not rewrite local registry metadata until the remote edit is actually confirmed.
-- Expanded `README.md` with agent-facing tool selection guidance, profile workflows, browser-testing examples, updated timeout/config documentation, and more explicit package-first installation guidance.
+- Expanded `README.md` and `.pi/morph.json.example` to match the new runtime config layout, package-first install path, proxy options, and Fast Model distillation settings.
+- Updated direct Pi package references from the old `@mariozechner/*` scope to the new `@earendil-works/*` scope.
 - Updated stats dashboard and runtime status surfaces to expose more detailed proactive auto-compaction state and related dashboard metadata.
 
 ### Removed
@@ -42,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Converted test and validation script sources to TypeScript and updated local/release commands to execute compiled `dist-test` outputs.
 - Added package dry-run assertions that compiled runtime files are included while legacy source/runtime files and validation artifacts are excluded.
 - Added regression coverage for overflow-triggered auto compaction and non-overflow assistant error handling.
+- Added proxy regression coverage plus expanded API-key failover coverage for permanent invalid-key archival, rate-limited key restoration, and global/provider-level rate-limit handling.
 - Added or expanded coverage for browser tool registration, profile commands, autotest intake and execution, config parsing, package metadata, routing hints, and updated compact/runtime note behavior.
 
 ## [0.1.9] - 2026-05-04

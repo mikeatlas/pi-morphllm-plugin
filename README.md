@@ -430,7 +430,7 @@ Interactive-friendly behavior:
 
 Example `/morph_status` fields:
 
-- `Morph plugin version: 0.1.9`
+- `Morph plugin version: 0.2.0`
 - `Morph config: ~/.pi/morph/morph.json`
 - `Morph API key: configured`
 - `Morph API key source: single key`, `3 keys (round-robin)`, or `key file: ~/.pi/morph/morph.env` depending on your configuration

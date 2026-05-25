@@ -20,7 +20,7 @@ import { buildMorphAutotestLauncherPrompt, queueProfileCommandIntake } from "./r
 import { buildMorphSystemRoutingHint, formatWarpGrepResult, normalizeCodeEditInput, } from "./utils.js";
 import { buildAutotestCodeSearchQuery, buildAutotestExecutionPlan, buildAutotestMarkdownReport, buildAutotestJSONReport, createAutotestContext, mapAutotestToolResult, } from "./autotest.js";
 import { buildRegistryEntryFromRemoteProfile, createRemoteMorphProfile, deleteRemoteMorphProfile, ensureMorphProfileRegistryFile, listMorphProfileRegistryEntries, listRemoteMorphProfiles, listRemoteMorphRepos, loadMorphProfileRegistry, mergeRemoteProfilesIntoRegistry, removeProfileRegistryEntry, updateRemoteMorphProfile, upsertProfileRegistryEntry, saveMorphProfileRegistry, fingerprintApiKey, resolveProfileExecution, } from "./profiles.js";
-const PLUGIN_VERSION = "0.1.9";
+const PLUGIN_VERSION = "0.2.0";
 async function tryOpenUrl(url) {
     if (!url) {
         return { ok: false, reason: "missing URL" };

@@ -83,7 +83,7 @@ import {
 	resolveProfileExecution,
 } from "./profiles.js";
 
-const PLUGIN_VERSION = "0.1.9";
+const PLUGIN_VERSION = "0.2.0";
 
 async function tryOpenUrl(url): Promise<any> {
 	if (!url) {
