@@ -75,7 +75,7 @@ async function loadClientClasses() {
 function buildClients(config, classes, selectApiKey, selectProxyUrl) {
 	return {
 		morph: createRotatingMorphClient(classes.MorphClient, (apiKey, proxyUrl) => addProxyFetch({ apiKey, timeout: config.timeoutMs }, proxyUrl), selectApiKey, selectProxyUrl),
-		warpGrep: createRotatingMorphClient(classes.WarpGrepClient, (apiKey, proxyUrl) => addProxyFetch({ morphApiKey: apiKey, morphApiUrl: config.baseUrl, timeout: config.warpGrepTimeoutMs }, proxyUrl), selectApiKey, selectProxyUrl),
+		warpGrep: createRotatingMorphClient(classes.WarpGrepClient, (apiKey, proxyUrl) => addProxyFetch({ morphApiKey: apiKey, morphApiUrl: config.baseUrl, codeSearchUrl: config.codeSearchUrl, timeout: config.warpGrepTimeoutMs }, proxyUrl), selectApiKey, selectProxyUrl),
 		compact: createRotatingMorphClient(classes.CompactClient, (apiKey, proxyUrl) => addProxyFetch({ morphApiKey: apiKey, morphApiUrl: config.baseUrl, timeout: config.compactTimeoutMs }, proxyUrl), selectApiKey, selectProxyUrl),
 		loadError: null,
 		selectApiKey,

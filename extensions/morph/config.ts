@@ -371,6 +371,10 @@ export function getMorphConfig(cwd = process.cwd()) {
 		maskedProxyUrls: proxyUrls.map(getMaskedProxyUrl).filter(Boolean),
 		maskedProxyUrl: getMaskedProxyUrl(proxyUrls[0]) || null,
 		baseUrl: morphBaseUrl,
+		codeSearchUrl:
+			typeof json.codeSearchUrl === "string" && json.codeSearchUrl.trim().length > 0
+				? trimTrailingSlash(json.codeSearchUrl.trim())
+				: null,
 		fastApplyEnabled: parseBoolValue(
 			json.editEnabled ?? json.fastApplyEnabled,
 			true,
