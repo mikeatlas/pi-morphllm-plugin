@@ -1,5 +1,4 @@
 import { writeFile } from "node:fs/promises";
-import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { getBlockedApiKeyMessage, withApiKeyFailover } from "../retry.js";
 import { withProxyEnvironment } from "../proxy.js";
@@ -9,6 +8,20 @@ import { isReadonlyAgent, readFile, resolvePath } from "../paths.js";
 import { errorResult, renderMorphCall, renderMorphResult, textResult } from "../result.js";
 import { suppressMorphSdkNoise } from "./warpgrep.js";
 import { appendRuntimeNotes, buildToolRuntimeNotes, normalizeCodeEditInput } from "../utils.js";
+
+// Per-path async mutex — replaces the removed withFileMutationQueue export
+// from @earendil-works/pi-coding-agent (omp 16.x+ no longer exports it).
+const _fileMutexQueues = new Map<string, Promise<void>>();
+async function withFileMutationQueue<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+	const prev = _fileMutexQueues.get(filePath) ?? Promise.resolve();
+	const next = prev.then(() => fn());
+	const tail = next.then(() => {}, () => {});
+	_fileMutexQueues.set(filePath, tail);
+	tail.then(() => {
+		if (_fileMutexQueues.get(filePath) === tail) _fileMutexQueues.delete(filePath);
+	});
+	return await next;
+}
 
 function buildClientUnavailableError(clients, fallbackHint) {
 	if (clients.loadError) {
